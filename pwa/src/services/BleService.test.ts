@@ -495,7 +495,7 @@ describe('BleService auto-reconnect', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(service.getState()).toBe(ConnectionState.CONNECTING);
 
-      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.advanceTimersByTimeAsync(45_000);
       await connectPromise;
 
       expect(service.getState()).not.toBe(ConnectionState.CONNECTING);

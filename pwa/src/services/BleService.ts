@@ -67,8 +67,13 @@ const LEGACY_OPTED_OUT = 'none';
  * handshake before giving up. Without this, a device that ACKs the radio
  * link but never completes GATT discovery (a real failure mode on some
  * Android BLE stacks) pins the state at CONNECTING forever.
+ *
+ * Generous on purpose: Android (unlike Windows/desktop Chrome) accepts the
+ * peripheral's 200ms connection-interval request right after connect, and
+ * Chrome's full service discovery then needs dozens of slow round trips.
+ * 15s was not enough for nRF52 firmware that requests the slow interval early.
  */
-const CONNECT_TIMEOUT_MS = 15_000;
+const CONNECT_TIMEOUT_MS = 45_000;
 
 /**
  * Shorter budget for the speculative connect that opens the auto-reconnect
@@ -616,19 +621,22 @@ export class BleService {
     if (!device.gatt) {
       throw new Error('GATT server not available on device');
     }
+    const started = performance.now();
+    const elapsed = () => `${Math.round(performance.now() - started)}ms`;
+
     this.server = await device.gatt.connect();
-    console.log('GATT server connected');
+    console.log(`GATT server connected (${elapsed()})`);
 
     this.setState(ConnectionState.DISCOVERING);
 
     // Discover LoRa service
     const service = await this.server.getPrimaryService(SERVICE_UUID);
-    console.log('LoRa service discovered');
+    console.log(`LoRa service discovered (${elapsed()})`);
 
     // Get characteristics
     this.txCharacteristic = await service.getCharacteristic(TX_CHAR_UUID);
     this.rxCharacteristic = await service.getCharacteristic(RX_CHAR_UUID);
-    console.log('Characteristics discovered');
+    console.log(`Characteristics discovered (${elapsed()})`);
 
     // Get device info characteristic (optional - don't fail if not present)
     try {
@@ -643,7 +651,7 @@ export class BleService {
     // Enable notifications on TX characteristic
     await this.txCharacteristic.startNotifications();
     this.txCharacteristic.addEventListener('characteristicvaluechanged', this.onNotification);
-    console.log('Notifications enabled');
+    console.log(`Notifications enabled (${elapsed()})`);
   }
 
   /**
