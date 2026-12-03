@@ -165,22 +165,22 @@ void BLEManager::connectCallback(uint16_t conn_handle)
     if (instance)
     {
         BLEConnection *connection = Bluefruit.Connection(conn_handle);
-        char central_name[32] = {0};
-        connection->getPeerName(central_name, sizeof(central_name));
 
-        LOG_I(TAG, "Connected: %s", central_name);
+        // No getPeerName() here: it is a blocking GATT read against the
+        // central that competes with the central's own service discovery.
+        LOG_I(TAG, "Connected (conn=%d)", conn_handle);
 
         instance->isConnectedFlag = true;
 
         // Update device info characteristic with fresh data
         instance->updateDeviceInfo();
 
-        // Request power-optimized connection parameters
+        // Power-optimized connection parameters are requested only once the
+        // client enables notifications (see handleCccdWrite). Requesting a
+        // 200ms interval here slows the central's GATT discovery to a crawl -
+        // Chrome on Android needs dozens of round trips and times out.
         if (connection)
         {
-            connection->requestConnectionParameter(160, 0, 400);
-            LOG_I(TAG, "Requested power-optimized connection params (200ms interval)");
-
             // Request MTU exchange for larger packets
             connection->requestMtuExchange(BufferConstants::MAX_PROTOCOL_MESSAGE + 3);
             LOG_I(TAG, "Requested MTU exchange to %d", BufferConstants::MAX_PROTOCOL_MESSAGE + 3);
@@ -224,12 +224,23 @@ void BLEManager::rxWriteCallback(uint16_t conn_hdl, BLECharacteristic *chr, uint
 
 void BLEManager::cccdCallback(uint16_t conn_hdl, BLECharacteristic *chr, uint16_t value)
 {
-    (void)conn_hdl;
     (void)chr;
 
     if (instance)
     {
         instance->handleCccdWrite(value);
+
+        // Enabling notifications is the client's last setup step, so discovery
+        // is done: now it is safe to drop to the power-optimized interval.
+        if (value & BLE_GATT_HVX_NOTIFICATION)
+        {
+            BLEConnection *connection = Bluefruit.Connection(conn_hdl);
+            if (connection)
+            {
+                connection->requestConnectionParameter(160, 0, 400);
+                LOG_I(TAG, "Requested power-optimized connection params (200ms interval)");
+            }
+        }
     }
 }
 
