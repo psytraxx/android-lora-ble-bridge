@@ -128,6 +128,7 @@ type SettingsListener = () => void;
 export class BleService {
   private device: BluetoothDevice | null = null;
   private server: BluetoothRemoteGATTServer | null = null;
+  private gattQueue: Promise<unknown> = Promise.resolve();
   private txCharacteristic: BluetoothRemoteGATTCharacteristic | null = null;
   private rxCharacteristic: BluetoothRemoteGATTCharacteristic | null = null;
   private infoCharacteristic: BluetoothRemoteGATTCharacteristic | null = null;
@@ -468,8 +469,11 @@ export class BleService {
       const data = serialize(message);
       console.log('Sending message:', message, 'bytes:', data.length);
 
-      // @ts-expect-error - Web Bluetooth API typing issue with Uint8Array
-      await this.rxCharacteristic.writeValueWithResponse(data);
+      const characteristic = this.rxCharacteristic;
+      await this.enqueueGattOperation(() =>
+        // @ts-expect-error - Web Bluetooth API typing issue with Uint8Array
+        characteristic.writeValueWithResponse(data)
+      );
     } catch (error) {
       console.error('Failed to send message:', error);
       this.emitError(error as Error);
@@ -487,7 +491,8 @@ export class BleService {
     }
 
     try {
-      const value = await this.infoCharacteristic.readValue();
+      const characteristic = this.infoCharacteristic;
+      const value = await this.enqueueGattOperation(() => characteristic.readValue());
       if (value.byteLength < 16) {
         console.warn('Device info too short:', value.byteLength);
         return null;
@@ -639,6 +644,19 @@ export class BleService {
     await this.txCharacteristic.startNotifications();
     this.txCharacteristic.addEventListener('characteristicvaluechanged', this.onNotification);
     console.log('Notifications enabled');
+  }
+
+  /**
+   * Private: Run GATT operations one at a time. Chrome rejects a second
+   * read/write issued while one is still pending with "GATT operation already
+   * in progress", which happens as soon as two messages are sent back to back
+   * or an info read overlaps a send.
+   */
+  private enqueueGattOperation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.gattQueue.then(operation);
+    // Keep the chain alive regardless of this operation's outcome.
+    this.gattQueue = result.catch(() => undefined);
+    return result;
   }
 
   /**

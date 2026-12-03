@@ -364,8 +364,16 @@ export class LoraApp extends LitElement {
       // Get current location
       const location = await locationService.getCurrentLocation();
 
-      // Create TextMessage
-      const seq = messageRepository.getNextSeq();
+      // Reserve the sequence number synchronously, before any await, so two
+      // sends in quick succession cannot both pick up the same seq.
+      const sent = messageRepository.addSentMessage(
+        text,
+        location !== null,
+        location?.latitude,
+        location?.longitude
+      );
+      const seq = sent.seq;
+
       const textMessage: TextMessage = {
         type: MESSAGE_TYPE.TEXT,
         seq,
@@ -377,15 +385,12 @@ export class LoraApp extends LitElement {
       };
 
       // Send via BLE
-      await bleService.sendMessage(textMessage);
-
-      // Add to repository
-      messageRepository.addSentMessage(
-        text,
-        textMessage.hasGps,
-        textMessage.latitude,
-        textMessage.longitude
-      );
+      try {
+        await bleService.sendMessage(textMessage);
+      } catch (error) {
+        messageRepository.updateAckStatus(seq, AckStatus.FAILED);
+        throw error;
+      }
 
       // Set ACK timeout
       this.setAckTimeout(seq);
