@@ -24,8 +24,7 @@ domain/              → Business Logic Layer
 │   ├── BleConnectionState.kt  → BLE state machine
 │   ├── Message.kt             → Domain message models
 │   ├── ChatMessage.kt         → UI chat message model
-│   ├── Location.kt            → GPS location model
-│   └── Result.kt              → Result wrapper for error handling
+│   └── Location.kt            → GPS location model
 
 data/                → Data Layer
 ├── ble/
@@ -37,9 +36,6 @@ data/                → Data Layer
 │   └── LoRaProtocol.kt        → Binary serialization (6-bit encoding)
 └── repository/
     └── MessageRepository.kt   → Message persistence
-
-di/                  → Dependency Injection
-└── AppModule.kt               → Hilt modules
 ```
 
 ---
@@ -188,7 +184,7 @@ See `docs/STATE_DIAGRAM.md` for visual state diagrams.
 ## Dependency Injection (Hilt)
 
 ### Modules
-**AppModule:** Provides repositories (Singleton scope)
+Repositories are injected through their `@Inject` constructors (Singleton scope)
 
 ### Injected Components
 - `BleRepository` → ViewModel
@@ -280,15 +276,12 @@ lorabridge/
 │       │       │   │   └── LoRaProtocol.kt
 │       │       │   └── repository/
 │       │       │       └── MessageRepository.kt
-│       │       ├── di/
-│       │       │   └── AppModule.kt
 │       │       ├── domain/
 │       │       │   └── model/
 │       │       │       ├── BleConnectionState.kt
 │       │       │       ├── ChatMessage.kt
 │       │       │       ├── Location.kt
-│       │       │       ├── Message.kt
-│       │       │       └── Result.kt
+│       │       │       └── Message.kt
 │       │       ├── presentation/
 │       │       │   ├── chat/
 │       │       │   │   ├── ChatScreen.kt

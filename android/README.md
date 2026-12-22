@@ -208,16 +208,13 @@ lorabridge/
 │   │       ├── BleConnectionState.kt
 │   │       ├── ChatMessage.kt
 │   │       ├── Location.kt
-│   │       ├── Message.kt
-│   │       └── Result.kt
+│   │       └── Message.kt
 │   ├── presentation/
 │   │   ├── chat/
 │   │   │   ├── ChatScreen.kt             ← UC-7.1, UC-7.2, UC-6.3
 │   │   │   └── ChatViewModel.kt          ← UC-1.3, UC-2.3, UC-3.1-3.4
 │   │   └── components/
 │   │       └── MessageBubble.kt          ← UC-6.1, UC-6.2, UC-4.2
-│   ├── di/
-│   │   └── AppModule.kt
 │   ├── LoRaBridgeApplication.kt
 │   └── MainActivity.kt                    ← UC-8.2
 ├── app/src/test/
