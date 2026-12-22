@@ -1,2 +1,7 @@
 @import "tailwindcss";
-@config "../tailwind.config.js";
+@plugin "daisyui" {
+	themes:
+		light --default,
+		dark --prefersdark,
+		cupcake;
+}

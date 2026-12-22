@@ -58,7 +58,6 @@ export interface DeviceInfo {
 export const CHAR_SET = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!?-:;\'"@#$%&*()[]{}=+/<>_';
 
 export const MAX_TEXT_LENGTH = 50;
-export const MAX_PACKED_LENGTH = 38; // 50 chars × 6 bits = 300 bits = 37.5 → 38 bytes
 
 /**
  * GPS encoding: degrees × 1,000,000 → int32 (microdegrees)
@@ -66,14 +65,5 @@ export const MAX_PACKED_LENGTH = 38; // 50 chars × 6 bits = 300 bits = 37.5 →
  */
 export const GPS_PRECISION_MULTIPLIER = 1_000_000;
 
-/**
- * Protocol constants
- */
-export const PROTOCOL = {
-  MAX_TEXT_LENGTH,
-  MAX_PACKED_LENGTH,
-  CHAR_SET,
-  MESSAGE_TYPE,
-  GPS_PRECISION_MULTIPLIER,
-  ACK_TIMEOUT_MS: 10_000
-} as const;
+/** Covers airtime of text and ACK plus CAD backoff */
+export const ACK_TIMEOUT_MS = 10_000;
