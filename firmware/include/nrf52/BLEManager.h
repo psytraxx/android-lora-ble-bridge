@@ -2,91 +2,57 @@
 #define BLE_MANAGER_H
 
 #include <bluefruit.h>
-#include <Arduino.h>
-#include <common/Protocol.h>
-#include <common/FirmwareConfig.h>
-#include <common/MessageQueue.h>
-
-/// Callback type for providing device info data on demand
-typedef DeviceInfoData (*InfoDataProvider)();
+#include "common/FirmwareConfig.h"
+#include "common/MessageQueue.h"
 
 /**
- * @brief BLE manager for nRF52 using Bluefruit library
+ * @brief GATT server for one phone, based on Bluefruit
  *
- * Uses the Adafruit Bluefruit nRF52 library for BLE communication.
- * Maintains protocol compatibility with ESP32 firmware.
+ * Same interface as the ESP32 version. Bluefruit calls the static callbacks in its own
+ * task. They only set flags, fill the queue and wake the main loop.
  */
 class BLEManager
 {
 public:
-    /// Construct with a message queue to post incoming BLE messages to (LoRa side)
-    explicit BLEManager(MessageQueue *bleToLoraQueue);
+    using InfoProvider = DeviceInfoData (*)();
 
-    /// Initialize BLE stack and create service/characteristics.
+    /// Messages written by the phone go to rxQueue; infoProvider supplies the device info
+    BLEManager(MessageQueue &rxQueue, InfoProvider infoProvider)
+        : queue(rxQueue), provideInfo(infoProvider) { instance = this; }
+
     bool setup(const char *deviceName);
 
-    /// Start advertising the GATT service
     void startAdvertising();
-
-    /// Stop advertising
     void stopAdvertising();
 
-    /// Disconnect any currently connected BLE client
-    void disconnect();
+    bool isConnected() const { return connected; }
 
-    /// Check whether a client is currently connected
-    bool isConnected() const;
+    /// True once the client has enabled notifications, i.e. is ready to receive
+    bool canSend() const { return connected && notificationsEnabled; }
 
-    /// Send a Message to the connected BLE client using notifications.
+    /// Send a message as notification; false if it could not be sent
     bool sendMessage(const Message &msg);
 
-    /// Check if client has enabled notifications
-    bool areNotificationsEnabled() const { return notificationsEnabled; }
-
-    /// Set callbacks for connection state changes
-    void setConnectionCallbacks(void (*onConnect)(), void (*onDisconnect)());
-
-    /// Set the callback that provides device info data on demand
-    void setInfoDataProvider(InfoDataProvider provider) { infoProvider = provider; }
-
-    /// Update the device info characteristic value (call periodically or when info changes)
+    /// Refresh the device info characteristic
     void updateDeviceInfo();
 
-    // Bluefruit callbacks (public for callback registration)
-    static void connectCallback(uint16_t conn_handle);
-    static void disconnectCallback(uint16_t conn_handle, uint8_t reason);
-    static void rxWriteCallback(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *data, uint16_t len);
-    static void cccdCallback(uint16_t conn_hdl, BLECharacteristic *chr, uint16_t value);
-
 private:
-    // BLE Services
-    BLEDis bledis;   // Device Information Service
+    static void onConnect(uint16_t connection);
+    static void onDisconnect(uint16_t connection, uint8_t reason);
+    static void onWrite(uint16_t connection, BLECharacteristic *characteristic, uint8_t *data, uint16_t len);
+    static void onSubscribe(uint16_t connection, BLECharacteristic *characteristic, uint16_t value);
 
-    // Custom service and characteristics to exchange Protocol messages
-    BLEService dataService;
-    BLECharacteristic txCharacteristic;
-    BLECharacteristic rxCharacteristic;
-    BLECharacteristic infoCharacteristic;
+    static BLEManager *instance; // Bluefruit callbacks carry no user argument
 
-    MessageQueue *bleToLoraQueue;
-    String deviceNameStr;
-
-    bool notificationsEnabled{false};
-    bool isConnectedFlag{false};
-
-    // Connection state callbacks
-    void (*connectCallback_user)(){nullptr};
-    void (*disconnectCallback_user)(){nullptr};
-
-    // Device info provider callback
-    InfoDataProvider infoProvider{nullptr};
-
-    // Singleton for callbacks
-    static BLEManager *instance;
-
-    // Internal handlers
-    void handleRxWrite(uint8_t *data, uint16_t len);
-    void handleCccdWrite(uint16_t value);
+    MessageQueue &queue;
+    InfoProvider provideInfo;
+    BLEDis deviceInformation;
+    BLEService service{BLEConstants::SERVICE_UUID};
+    BLECharacteristic txCharacteristic{BLEConstants::TX_CHARACTERISTIC_UUID};
+    BLECharacteristic rxCharacteristic{BLEConstants::RX_CHARACTERISTIC_UUID};
+    BLECharacteristic infoCharacteristic{BLEConstants::INFO_CHARACTERISTIC_UUID};
+    volatile bool connected = false;
+    volatile bool notificationsEnabled = false;
 };
 
 #endif // BLE_MANAGER_H

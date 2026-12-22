@@ -1,26 +1,9 @@
 #ifndef FIRMWARE_CONFIG_H
 #define FIRMWARE_CONFIG_H
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include "common/LoRaManager.h"
-
-//==============================================================================
-// GPIO Pin Configuration
-//==============================================================================
-
-/// GPIO pin configuration for peripherals
-/// Note: These are defined as build-time constants via platformio.ini
-/// for hardware portability. Access via LORA_*, LED_PIN, WAKE_BUTTON macros.
-
-// LoRa SPI pins - defined in platformio.ini:
-// LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_RST, LORA_DIO0, LORA_BUSY
-
-// LED status indicator - defined in platformio.ini:
-// LED_PIN (optional)
-
-// Wake button - defined in platformio.ini:
-// WAKE_BUTTON (optional)
 
 //==============================================================================
 // LoRa Radio Configuration
@@ -28,9 +11,11 @@
 
 namespace LoRaConstants
 {
-    constexpr float FREQUENCY = LORA_FREQUENCY; ///< LoRa frequency in MHz (region-specific, set via build flag)
+    /// Carrier frequency in Hz (region-specific, set in MHz via build flag)
+    constexpr uint32_t FREQUENCY_HZ = static_cast<uint32_t>(LORA_FREQUENCY * 1e6 + 0.5);
 
-    constexpr float BANDWIDTH = 125.0; ///< LoRa bandwidth in kHz (lower = longer range, slower; 250 = faster, shorter range)
+    /// Bandwidth in Hz (lower = longer range, slower)
+    constexpr uint32_t BANDWIDTH_HZ = 125000;
 
     constexpr uint8_t SPREADING_FACTOR = 11; ///< LoRa spreading factor (7-12, higher = longer range, slower)
 
@@ -44,9 +29,6 @@ namespace LoRaConstants
 
     /// Safety margin added to Time-on-Air calculations to ensure reliability
     constexpr int TIMING_MARGIN_MS = 300;
-
-    /// Estimated deep sleep wake time in milliseconds
-    constexpr int DEEP_SLEEP_WAKE_TIME_MS = 600;
 
     /// Preamble length for all LoRa transmissions
     /// Set to 64 symbols (~1050ms at SF11/BW125) to ensure reliable duty-cycle RX detection
@@ -70,9 +52,6 @@ namespace LoRaConstants
 
     /// LoRa TX power from build flags (dBm)
     constexpr int TX_POWER = LORA_TX_POWER;
-
-    /// tcxoVoltage for SX1262/SX1268 radios (1.6V, 1.7V, 1.8V, 2.2V, 2.4V, 2.7V, 3.0V, 3.3V)
-    constexpr float TCXO_VOLTAGE = 1.8;
 }
 
 //==============================================================================
@@ -83,6 +62,8 @@ namespace LoRaConstants
 /// Populated on-demand when the client reads the characteristic
 struct DeviceInfoData
 {
+    static constexpr size_t SIZE = 16;
+
     uint8_t batteryLevel;    // 0-100%
     int16_t rssi;            // Last LoRa RSSI in dBm
     int16_t snrX100;         // Last LoRa SNR × 100 (e.g., 975 = 9.75 dB)
@@ -133,6 +114,19 @@ namespace BLEConstants
     /// 3200 * 0.625ms = 2000ms (2 seconds)
     constexpr int ADV_MAX_INTERVAL = 3200;
 
+    /// Connection parameters requested once the client has enabled notifications, i.e.
+    /// after GATT discovery (slower intervals make discovery on Android time out).
+    /// The peripheral may skip SLAVE_LATENCY events while it has nothing to send, so an
+    /// idle link costs about one radio wake-up per second instead of five. Notifications
+    /// still go out at the next interval; writes from the phone can take up to ~1 s.
+    constexpr uint16_t CONN_INTERVAL = 160;       ///< 200 ms (1.25 ms units)
+    constexpr uint16_t CONN_SLAVE_LATENCY = 4;    ///< Skippable events: (4 + 1) * 200 ms = 1 s
+    constexpr uint16_t SUPERVISION_TIMEOUT = 600; ///< 6 s (10 ms units); must exceed 2 * 1 s
+
+    /// Wait after connecting before sending buffered messages, so that Android can
+    /// complete MTU negotiation
+    constexpr uint32_t GATT_SETTLE_MS = 500;
+
 #if defined(ARDUINO_ARCH_ESP32)
     /// BLE TX power level for balance of range (~10m) vs power consumption
     /// ESP32 options: P9 (+9dBm max), P6 (+6dBm), P3 (+3dBm balanced), P0 (0dBm), N3 (-3dBm min)
@@ -150,11 +144,8 @@ namespace BLEConstants
 namespace BufferConstants
 {
     /// Maximum messages to buffer when BLE disconnected
-    /// Each Message is ~160 bytes, so 10 messages = ~1.6 KB RAM
+    /// (serialized, at most 66 bytes each)
     constexpr int MAX_BUFFERED_MESSAGES = 10;
-
-    /// Maximum LoRa payload size (RadioLib limit)
-    constexpr int MAX_LORA_PAYLOAD = 256;
 
     /// Maximum protocol message size (ACK=2, Text+GPS=52)
     constexpr int MAX_PROTOCOL_MESSAGE = 64;
@@ -169,52 +160,21 @@ namespace PowerConstants
     /// Inactivity timeout before entering deep sleep (milliseconds)
     /// Device enters deep sleep after this duration with no BLE or LoRa activity
     /// BLE advertising continues until device is connected or enters deep sleep
-    constexpr unsigned long INACTIVITY_TIMEOUT_MS = 60000UL;
+    constexpr uint32_t INACTIVITY_TIMEOUT_MS = 60000;
 
-    /// Main loop wait while radio/LED/BLE work is in flight (fine-grained timing)
+    /// Awake time after a LoRa wake that brought no text message for us (noise, CRC
+    /// error, overheard ACK): there is nothing to hand to a phone, so sleep again soon
+    constexpr uint32_t EMPTY_WAKE_TIMEOUT_MS = 3000;
+
+    /// Longest time an overdue sleep is held back by pending radio work
+    constexpr uint32_t MAX_SLEEP_DEFER_MS = 30000;
+
+    /// Main loop wait while radio/LED/BLE work needs fine-grained timing
     constexpr uint32_t LOOP_ACTIVE_WAIT_MS = 20;
 
-    /// Main loop wait when idle; events wake the loop early. Also bounds RX latency
-    /// if a LoRa IRQ edge is missed during ESP32 light sleep.
-    constexpr uint32_t LOOP_IDLE_WAIT_MS = 100;
-
-#if defined(ARDUINO_ARCH_NRF52)
-    /// Battery voltage divider ratio - defined in platformio.ini:
-    /// BATTERY_VOLTAGE_DIVIDER
-    constexpr float BATTERY_DIVIDER = BATTERY_VOLTAGE_DIVIDER;
-
-    /// ADC maximum input voltage for nRF52840
-    /// Uses AR_INTERNAL: 0.6V reference × 6 = 3.6V full scale (Meshtastic AREF_VOLTAGE)
-    constexpr float ADC_MAX_VOLTAGE = 3.6; // Volts
-
-    /// ADC resolution bits (nRF52840 supports 8, 10, 12, 14-bit)
-    constexpr int ADC_RESOLUTION_BITS = 10; // 10-bit = 0-1023 (Meshtastic default)
-#endif
+    /// Main loop wait when idle; LoRa, BLE and button events wake the loop early
+    constexpr uint32_t LOOP_IDLE_WAIT_MS = 500;
 }
-
-/// Number of cells in battery pack (1 for single-cell Li-ion)
-constexpr int NUM_CELLS = 1;
-
-/// Number of points in OCV lookup table
-constexpr int NUM_OCV_POINTS = 11;
-
-/// OCV (Open Circuit Voltage) lookup table for Li-ion battery (millivolts per cell)
-/// Index 0 = 100% charged, Index 10 = 0% charged
-/// Based on typical single-cell Li-ion discharge curve
-/// Source: Meshtastic project (validated across many devices)
-const uint16_t OCV[NUM_OCV_POINTS] = {
-    4200, // 100% - Fully charged
-    4050, // 90%
-    3900, // 80%
-    3800, // 70%
-    3730, // 60%
-    3680, // 50%
-    3630, // 40%
-    3570, // 30%
-    3500, // 20%
-    3400, // 10%
-    3100  // 0% - Cut-off voltage
-};
 
 //==============================================================================
 // Watchdog Timer Configuration
@@ -223,7 +183,7 @@ const uint16_t OCV[NUM_OCV_POINTS] = {
 namespace WatchdogConstants
 {
     /// Watchdog timeout in seconds
-    /// LoRa TX at SF11+BW31kHz can take 2-3s, so 10s provides safe margin
+    /// LoRa TX at SF11/BW125 can take ~3s, so 10s provides safe margin
     constexpr int TIMEOUT_SECONDS = 10;
 }
 
@@ -233,20 +193,21 @@ namespace WatchdogConstants
 
 namespace LEDConstants
 {
-    /// Delay between consecutive blinks (milliseconds)
-    constexpr int BLINK_DELAY_MS = 200;
-
     /// Number of blinks for TX event
     constexpr int TX_BLINKS = 2;
 
     /// Number of blinks for RX event
     constexpr int RX_BLINKS = 1;
 
+    /// Length of a blink and pause between blinks (milliseconds)
+    constexpr uint32_t BLINK_DURATION_MS = 50;
+    constexpr uint32_t BLINK_PAUSE_MS = 200;
+
     /// Heartbeat interval (milliseconds) - regular status indication
-    constexpr unsigned long HEARTBEAT_INTERVAL_MS = 2000;
+    constexpr uint32_t HEARTBEAT_INTERVAL_MS = 2000;
 
     /// Heartbeat blink duration (milliseconds) - brief flash
-    constexpr int HEARTBEAT_DURATION_MS = 5;
+    constexpr uint32_t HEARTBEAT_DURATION_MS = 5;
 }
 
 #endif // FIRMWARE_CONFIG_H
