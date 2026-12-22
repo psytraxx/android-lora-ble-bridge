@@ -89,20 +89,15 @@ function serializeTextMessage(msg: TextMessage): Uint8Array {
   // GPS flag
   buffer[offset++] = hasGps ? 1 : 0;
 
-  // GPS coordinates (little-endian int32)
+  const view = new DataView(buffer.buffer);
   if (hasGps && msg.latitude != null && msg.longitude != null) {
-    const latMicro = Math.round(msg.latitude * GPS_PRECISION_MULTIPLIER);
-    const lonMicro = Math.round(msg.longitude * GPS_PRECISION_MULTIPLIER);
-
-    writeInt32LE(buffer, offset, latMicro);
-    offset += 4;
-    writeInt32LE(buffer, offset, lonMicro);
-    offset += 4;
+    view.setInt32(offset, Math.round(msg.latitude * GPS_PRECISION_MULTIPLIER), true);
+    view.setInt32(offset + 4, Math.round(msg.longitude * GPS_PRECISION_MULTIPLIER), true);
+    offset += 8;
   }
 
-  // Sender time (Unix seconds, uint32 LE)
-  writeInt32LE(buffer, offset, msg.senderTime ?? 0);
-  offset += 4;
+  // Sender time (Unix seconds)
+  view.setUint32(offset, msg.senderTime ?? 0, true);
 
   return buffer;
 }
@@ -138,29 +133,21 @@ function deserializeTextMessage(data: Uint8Array): TextMessage {
 
   const hasGps = data[offset++] === 1;
 
+  if (data.length < offset + (hasGps ? 8 : 0) + 4) {
+    throw new Error('Insufficient data for GPS coordinates and sender time');
+  }
+
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let latitude: number | undefined;
   let longitude: number | undefined;
-
   if (hasGps) {
-    if (data.length < offset + 8) {
-      throw new Error('Insufficient data for GPS coordinates');
-    }
-
-    const latMicro = readInt32LE(data, offset);
-    offset += 4;
-    const lonMicro = readInt32LE(data, offset);
-    offset += 4;
-
-    latitude = latMicro / GPS_PRECISION_MULTIPLIER;
-    longitude = lonMicro / GPS_PRECISION_MULTIPLIER;
+    latitude = view.getInt32(offset, true) / GPS_PRECISION_MULTIPLIER;
+    longitude = view.getInt32(offset + 4, true) / GPS_PRECISION_MULTIPLIER;
+    offset += 8;
   }
 
-  // Sender time (Unix seconds, uint32 LE)
-  if (data.length < offset + 4) {
-    throw new Error('Insufficient data for sender time');
-  }
-  const senderTime = readInt32LE(data, offset);
-  offset += 4;
+  // Sender time (Unix seconds)
+  const senderTime = view.getUint32(offset, true);
 
   return {
     type: MESSAGE_TYPE.TEXT,
@@ -195,26 +182,4 @@ function deserializeAckMessage(data: Uint8Array): AckMessage {
     type: MESSAGE_TYPE.ACK,
     seq: data[1]
   };
-}
-
-/**
- * Writes int32 in little-endian format
- */
-function writeInt32LE(buffer: Uint8Array, offset: number, value: number): void {
-  buffer[offset] = value & 0xff;
-  buffer[offset + 1] = (value >> 8) & 0xff;
-  buffer[offset + 2] = (value >> 16) & 0xff;
-  buffer[offset + 3] = (value >> 24) & 0xff;
-}
-
-/**
- * Reads int32 in little-endian format
- */
-function readInt32LE(buffer: Uint8Array, offset: number): number {
-  return (
-    buffer[offset] |
-    (buffer[offset + 1] << 8) |
-    (buffer[offset + 2] << 16) |
-    (buffer[offset + 3] << 24)
-  );
 }

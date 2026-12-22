@@ -15,6 +15,7 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
 import com.example.lorabridge.data.protocol.LoRaProtocol
@@ -25,7 +26,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +91,8 @@ class BleRepository @Inject constructor(
     private var scanTimeoutJob: Job? = null
     private var shouldBeScanning: Boolean = false  // Track if scanning should be active
 
+    private var connectTimeoutJob: Job? = null
+
     // Auto-disconnect
     private var autoDisconnectJob: Job? = null
 
@@ -121,7 +123,7 @@ class BleRepository @Inject constructor(
             return
         }
 
-        stopScan()
+        pauseScan()
 
         // Clear discovered devices list
         _discoveredDevices.value = emptyList()
@@ -142,52 +144,25 @@ class BleRepository @Inject constructor(
             .setReportDelay(0)
             .build()
 
-        currentScanCallback = object : ScanCallback() {
+        val scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 // Ignore callbacks if we're not actively scanning
                 if (_connectionState.value !is BleConnectionState.Scanning) {
                     return
                 }
 
-                val deviceName = result.device.name
-                val deviceAddress = result.device.address
-                Log.d(
-                    TAG,
-                    "BLE device found with service UUID: name='$deviceName', address=$deviceAddress, rssi=${result.rssi}"
-                )
-
-                // Update or add device to discovered devices list
-                val currentList = _discoveredDevices.value
-                val existingDeviceIndex = currentList.indexOfFirst { it.address == deviceAddress }
-
-                if (existingDeviceIndex >= 0) {
-                    // Update existing device with new RSSI and timestamp
-                    val updatedDevice = currentList[existingDeviceIndex].copy(
-                        rssi = result.rssi,
-                        lastSeenTimestamp = System.currentTimeMillis()
-                    )
-                    _discoveredDevices.value = currentList.toMutableList().apply {
-                        set(existingDeviceIndex, updatedDevice)
-                    }
-                    Log.d(
-                        TAG,
-                        "Updated device timestamp. Total devices: ${_discoveredDevices.value.size}"
-                    )
-                } else {
-                    // Add new device
-                    val discoveredDevice = DiscoveredDevice(
-                        device = result.device,
-                        name = deviceName,
-                        address = deviceAddress,
-                        rssi = result.rssi,
-                        lastSeenTimestamp = System.currentTimeMillis()
-                    )
-                    _discoveredDevices.value = currentList + discoveredDevice
-                    Log.d(
-                        TAG,
-                        "Added device to list. Total devices: ${_discoveredDevices.value.size}"
-                    )
+                val device = result.device
+                val known = _discoveredDevices.value.find { it.address == device.address }
+                if (known == null) {
+                    Log.d(TAG, "Found '${device.name}' (${device.address}), rssi=${result.rssi}")
                 }
+                val seen = known?.copy(
+                    rssi = result.rssi,
+                    lastSeenTimestamp = System.currentTimeMillis()
+                ) ?: DiscoveredDevice(device, device.name, device.address, result.rssi)
+                _discoveredDevices.value =
+                    if (known == null) _discoveredDevices.value + seen
+                    else _discoveredDevices.value.map { if (it === known) seen else it }
             }
 
             override fun onScanFailed(errorCode: Int) {
@@ -196,7 +171,8 @@ class BleRepository @Inject constructor(
             }
         }
 
-        bluetoothLeScanner.startScan(listOf(scanFilter), scanSettings, currentScanCallback)
+        currentScanCallback = scanCallback
+        bluetoothLeScanner.startScan(listOf(scanFilter), scanSettings, scanCallback)
 
         // Start periodic cleanup of stale devices
         startDeviceCleanup()
@@ -223,7 +199,7 @@ class BleRepository @Inject constructor(
 
     /**
      * Start periodic cleanup of stale devices (devices not seen in 15 seconds)
-     * Only cleans up while actively scanning
+     * Runs until the scan is stopped or paused
      */
     private fun startDeviceCleanup() {
         deviceCleanupJob?.cancel()
@@ -231,23 +207,9 @@ class BleRepository @Inject constructor(
             while (true) {
                 delay(3_000L)  // Check every 3 seconds
 
-                // Only clean up if we're actively scanning
-                if (currentScanCallback != null && _connectionState.value is BleConnectionState.Scanning) {
-                    val currentTime = System.currentTimeMillis()
-                    val currentList = _discoveredDevices.value
-
-                    val filteredList = currentList.filter {
-                        currentTime - it.lastSeenTimestamp < BleConstants.DEVICE_STALE_TIMEOUT_MS
-                    }
-
-                    if (filteredList.size != currentList.size) {
-                        val removedCount = currentList.size - filteredList.size
-                        Log.d(
-                            TAG,
-                            "Removed $removedCount stale device(s). Remaining: ${filteredList.size}"
-                        )
-                        _discoveredDevices.value = filteredList
-                    }
+                val now = System.currentTimeMillis()
+                _discoveredDevices.value = _discoveredDevices.value.filter {
+                    now - it.lastSeenTimestamp < BleConstants.DEVICE_STALE_TIMEOUT_MS
                 }
             }
         }
@@ -256,9 +218,16 @@ class BleRepository @Inject constructor(
     /**
      * Stop BLE scan
      */
-    @SuppressLint("MissingPermission")
     fun stopScan() {
         shouldBeScanning = false
+        pauseScan()
+    }
+
+    /**
+     * Pause scanning (app going to background)
+     */
+    @SuppressLint("MissingPermission")
+    fun pauseScan() {
         scanTimeoutJob?.cancel()
         deviceCleanupJob?.cancel()
         currentScanCallback?.let {
@@ -268,26 +237,8 @@ class BleRepository @Inject constructor(
             } catch (e: Exception) {
                 Log.e(TAG, "Error stopping scan", e)
             }
-            currentScanCallback = null
         }
-    }
-
-    /**
-     * Pause scanning (app going to background)
-     */
-    @SuppressLint("MissingPermission")
-    fun pauseScan() {
-        if (currentScanCallback != null) {
-            scanTimeoutJob?.cancel()
-            deviceCleanupJob?.cancel()
-            try {
-                bluetoothLeScanner?.stopScan(currentScanCallback)
-                Log.d(TAG, "Scan paused (app backgrounded)")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error pausing scan", e)
-            }
-            currentScanCallback = null
-        }
+        currentScanCallback = null
     }
 
     /**
@@ -320,12 +271,7 @@ class BleRepository @Inject constructor(
     @SuppressLint("MissingPermission")
     private fun connectToDevice(device: BluetoothDevice) {
         // Clean up any existing connection first
-        bluetoothGatt?.let {
-            Log.d(TAG, "Cleaning up existing GATT connection before connecting")
-            it.disconnect()
-            it.close()
-            cleanup()
-        }
+        if (bluetoothGatt != null) disconnect()
 
         _connectionState.value = BleConnectionState.Connecting
         Log.d(TAG, "Connecting to ${device.name ?: "Unknown"} (${device.address})")
@@ -342,33 +288,28 @@ class BleRepository @Inject constructor(
             BluetoothDevice.TRANSPORT_LE
         )
 
-        // Connection timeout with phase tracking
-        scope.launch {
-            withTimeoutOrNull(BleConstants.CONNECTION_TIMEOUT_MS) {
-                // Wait for connection
-                while (_connectionState.value !is BleConnectionState.Connected &&
-                    _connectionState.value !is BleConnectionState.Error
-                ) {
-                    delay(100)
-                }
-            } ?: run {
-                if (_connectionState.value !is BleConnectionState.Connected) {
-                    // Provide specific error based on what phase we were in
-                    val currentPhase = _connectionState.value
-                    val errorMsg = when (currentPhase) {
-                        is BleConnectionState.Connecting -> "Connection timeout - device not responding"
-                        is BleConnectionState.NegotiatingMtu -> "Connection timeout - MTU negotiation failed"
-                        is BleConnectionState.DiscoveringServices -> "Connection timeout - service discovery timeout"
-                        is BleConnectionState.EnablingNotifications -> "Connection timeout - notification setup failed"
-                        else -> "Connection timeout after 30 seconds"
-                    }
-
-                    Log.e(TAG, "$errorMsg (was in state: $currentPhase)")
-                    disconnect()
-                    _connectionState.value = BleConnectionState.Error(errorMsg, canRetry = true)
-                }
+        // Connection timeout, unless the attempt ends in any way before that
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = scope.launch {
+            delay(BleConstants.CONNECTION_TIMEOUT_MS)
+            val problem = when (_connectionState.value) {
+                is BleConnectionState.Connecting -> "device not responding"
+                is BleConnectionState.NegotiatingMtu -> "MTU negotiation failed"
+                is BleConnectionState.DiscoveringServices -> "service discovery timeout"
+                is BleConnectionState.EnablingNotifications -> "notification setup failed"
+                else -> return@launch
             }
+            fail("Connection timeout - $problem")
         }
+    }
+
+    /**
+     * Give up on the connection and report why
+     */
+    private fun fail(message: String) {
+        Log.e(TAG, message)
+        disconnect()
+        _connectionState.value = BleConnectionState.Error(message)
     }
 
     /**
@@ -386,6 +327,7 @@ class BleRepository @Inject constructor(
 
                 newState == BluetoothGatt.STATE_DISCONNECTED -> {
                     Log.d(TAG, "GATT disconnected")
+                    gatt.close()
                     cleanup()
 
                     // Clear discovered devices so list is fresh on reconnect
@@ -396,6 +338,7 @@ class BleRepository @Inject constructor(
 
                 status != BluetoothGatt.GATT_SUCCESS -> {
                     Log.e(TAG, "Connection failed: status=$status")
+                    gatt.close()
                     cleanup()
                     _connectionState.value = BleConnectionState.Error("Connection failed")
                 }
@@ -422,106 +365,71 @@ class BleRepository @Inject constructor(
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.e(TAG, "Service discovery failed (status=$status)")
-                disconnect()
-                _connectionState.value = BleConnectionState.Error(
-                    "Service discovery failed (status=$status)",
-                    canRetry = true
-                )
+                fail("Service discovery failed (status=$status)")
                 return
             }
-
-            Log.i(TAG, "Services discovered successfully, found ${gatt.services.size} services")
 
             val service = gatt.getService(BleConstants.SERVICE_UUID)
             if (service == null) {
-                Log.e(TAG, "LoRa service (${BleConstants.SERVICE_UUID}) not found")
-                gatt.services.forEach { s ->
-                    Log.d(TAG, "  Available service: ${s.uuid}")
-                }
-                disconnect()
-                _connectionState.value =
-                    BleConnectionState.Error("LoRa service not found", canRetry = true)
+                fail("LoRa service not found")
                 return
             }
-
-            Log.d(TAG, "LoRa service found")
 
             txCharacteristic = service.getCharacteristic(BleConstants.TX_CHAR_UUID)
             rxCharacteristic = service.getCharacteristic(BleConstants.RX_CHAR_UUID)
-
+            infoCharacteristic = service.getCharacteristic(BleConstants.INFO_CHAR_UUID) // Optional
             if (txCharacteristic == null || rxCharacteristic == null) {
-                Log.e(TAG, "Required characteristics not found")
-                disconnect()
-                _connectionState.value = BleConnectionState.Error("Characteristics not found")
+                fail("Characteristics not found")
                 return
-            }
-
-            // Get device info characteristic (optional)
-            infoCharacteristic = service.getCharacteristic(BleConstants.INFO_CHAR_UUID)
-            if (infoCharacteristic != null) {
-                Log.d(TAG, "Device info characteristic found")
-            } else {
-                Log.d(TAG, "Device info characteristic not available")
             }
 
             // Enable TX notifications
             enableTxNotifications(gatt)
         }
 
-        @SuppressLint("MissingPermission")
         override fun onDescriptorWrite(
             gatt: BluetoothGatt,
             descriptor: BluetoothGattDescriptor,
             status: Int
         ) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                Log.e(TAG, "Failed to write descriptor for ${descriptor.characteristic.uuid}")
-                disconnect()
-                _connectionState.value = BleConnectionState.Error("Failed to enable notifications")
-                return
-            }
-
-            when (descriptor.characteristic.uuid) {
-                BleConstants.TX_CHAR_UUID -> {
-                    Log.d(TAG, "TX notifications enabled - connection complete!")
-                    _connectionState.value = BleConnectionState.Connected
-                }
-
-                else -> {
-                    Log.d(TAG, "Descriptor write complete for ${descriptor.characteristic.uuid}")
-                }
+                fail("Failed to enable notifications")
+            } else if (descriptor.characteristic.uuid == BleConstants.TX_CHAR_UUID) {
+                Log.d(TAG, "TX notifications enabled - connection complete!")
+                connectTimeoutJob?.cancel()
+                _connectionState.value = BleConnectionState.Connected
             }
         }
 
+        // Android calls the overloads without value before API 33, and those with
+        // value from API 33 on
         @Deprecated("Deprecated in API 33")
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
-        ) {
-            // Only handle in the deprecated callback for API < 33
-            if (android.os.Build.VERSION.SDK_INT < 33) {
-                when (characteristic.uuid) {
-                    BleConstants.TX_CHAR_UUID -> handleReceivedData(characteristic.value)
-                }
-            }
-        }
+        ) = onCharacteristicChanged(gatt, characteristic, characteristic.value)
 
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            // Only handle in the new callback for API >= 33
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                when (characteristic.uuid) {
-                    BleConstants.TX_CHAR_UUID -> handleReceivedData(value)
-                }
+            if (characteristic.uuid == BleConstants.TX_CHAR_UUID) {
+                handleReceivedData(value)
             }
         }
 
-        @SuppressLint("MissingPermission")
+        @Deprecated("Deprecated in API 33")
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) = onCharacteristicRead(
+            gatt, characteristic, characteristic.value ?: ByteArray(0), status
+        )
+
         override fun onCharacteristicRead(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
@@ -529,13 +437,9 @@ class BleRepository @Inject constructor(
             status: Int
         ) {
             if (characteristic.uuid == BleConstants.INFO_CHAR_UUID) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    val info = parseDeviceInfo(value)
-                    pendingInfoContinuation?.invoke(info)
-                } else {
-                    Log.e(TAG, "Failed to read device info (status=$status)")
-                    pendingInfoContinuation?.invoke(null)
-                }
+                val success = status == BluetoothGatt.GATT_SUCCESS
+                if (!success) Log.e(TAG, "Failed to read device info (status=$status)")
+                pendingInfoContinuation?.invoke(if (success) parseDeviceInfo(value) else null)
                 pendingInfoContinuation = null
             }
         }
@@ -549,32 +453,22 @@ class BleRepository @Inject constructor(
             gatt.setCharacteristicNotification(txCharacteristic, true)
 
             val descriptor = txCharacteristic?.getDescriptor(BleConstants.CCCD_UUID)
-            if (descriptor != null) {
-                // Use new API for Android 13+ (API 33+)
-                val writeResult = if (android.os.Build.VERSION.SDK_INT >= 33) {
-                    gatt.writeDescriptor(
-                        descriptor,
-                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    )
-                } else {
+            val started = when {
+                descriptor == null -> false
+                Build.VERSION.SDK_INT >= 33 -> gatt.writeDescriptor(
+                    descriptor,
+                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                ) == BluetoothStatusCodes.SUCCESS
+
+                else -> {
                     @Suppress("DEPRECATION")
                     descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     @Suppress("DEPRECATION")
                     gatt.writeDescriptor(descriptor)
                 }
-
-                Log.d(TAG, "TX writeDescriptor initiated, result: $writeResult")
-
-                if (writeResult == BluetoothGatt.GATT_WRITE_NOT_PERMITTED || writeResult == false) {
-                    Log.e(TAG, "Failed to initiate TX CCCD descriptor write")
-                    disconnect()
-                    _connectionState.value =
-                        BleConnectionState.Error("Failed to write TX CCCD descriptor")
-                }
-            } else {
-                Log.e(TAG, "TX CCCD descriptor not found")
-                disconnect()
-                _connectionState.value = BleConnectionState.Error("TX CCCD descriptor not found")
+            }
+            if (!started) {
+                fail("Failed to write TX CCCD descriptor")
             }
         }
     }
@@ -636,7 +530,7 @@ class BleRepository @Inject constructor(
         val gatt = bluetoothGatt ?: return null
         val infoChar = infoCharacteristic ?: return null
 
-        return withTimeoutOrNull(2000L) {
+        return withTimeoutOrNull(BleConstants.INFO_TIMEOUT_MS) {
             suspendCancellableCoroutine { continuation ->
                 pendingInfoContinuation = { info ->
                     continuation.resume(info)
@@ -666,7 +560,7 @@ class BleRepository @Inject constructor(
         Log.d(TAG, "Sending ${data.size} bytes")
 
         // Use new API for Android 13+ (API 33+)
-        val success = if (android.os.Build.VERSION.SDK_INT >= 33) {
+        val success = if (Build.VERSION.SDK_INT >= 33) {
             gatt.writeCharacteristic(
                 rxChar,
                 data,
@@ -723,6 +617,7 @@ class BleRepository @Inject constructor(
      */
     private fun cleanup() {
         autoDisconnectJob?.cancel()
+        connectTimeoutJob?.cancel()
         bluetoothGatt = null
         txCharacteristic = null
         rxCharacteristic = null
@@ -734,12 +629,4 @@ class BleRepository @Inject constructor(
      * Check if Bluetooth is enabled
      */
     private fun isBluetoothEnabled(): Boolean = bluetoothAdapter?.isEnabled == true
-
-    /**
-     * Clean up when repository is destroyed
-     */
-    fun onDestroy() {
-        disconnect()
-        scope.cancel()
-    }
 }

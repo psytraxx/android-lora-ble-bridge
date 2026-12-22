@@ -28,8 +28,8 @@
 #define LORA_BUSY  13
 
 // Match your project settings
-#define FREQUENCY       433.92
-#define BANDWIDTH       250.0
+#define FREQUENCY_HZ    433920000
+#define BANDWIDTH_HZ    250000
 #define SPREADING_FACTOR 11
 #define CODING_RATE     5
 #define SYNC_WORD       0x12
@@ -80,15 +80,18 @@ void setup() {
 
   // Initialize radio
   Serial.print("[SX1262] Initializing... ");
-  int state = radio.begin(
-    FREQUENCY,
-    BANDWIDTH,
-    SPREADING_FACTOR,
-    CODING_RATE,
-    SYNC_WORD,
-    TX_POWER,
-    PREAMBLE_LENGTH
-  );
+  ConfigLoRa_t config;
+  config.frequency = FREQUENCY_HZ;
+  config.bandwidth = BANDWIDTH_HZ;
+  config.spreadingFactor = SPREADING_FACTOR;
+  config.codingRate = CODING_RATE;
+  config.syncWord = SYNC_WORD;
+  config.power = TX_POWER;
+  config.preambleLength = PREAMBLE_LENGTH;
+
+  // begin() also enables the CRC and DIO2 as RF switch
+  radio.tcxoVoltage = Voltage1V8;
+  int state = radio.begin(config);
 
   if (state != RADIOLIB_ERR_NONE) {
     Serial.print("FAILED! Code: ");
@@ -97,15 +100,11 @@ void setup() {
   }
   Serial.println("OK");
 
-  // SX1262-specific setup
-  radio.setTCXO(1.8);
-  radio.setDio2AsRfSwitch(true);
   radio.setCurrentLimit(140.0);
-  radio.setCRC(true);
 
   if (MODE_RX) {
     // Set up interrupt
-    radio.setPacketReceivedAction(setFlag);
+    radio.setDio1Action(setFlag);
 
     // Start receiving
     state = radio.startReceive();

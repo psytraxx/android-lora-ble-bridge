@@ -105,28 +105,17 @@ export class MessageRepository {
   }
 
   /**
-   * Update ACK status for a message by sequence number
+   * Update ACK status of the latest sent message with this sequence number
+   * (sequence numbers repeat after 256 messages)
    */
-  updateAckStatus(seq: number, status: AckStatus): boolean {
-    const index = this.messages.findIndex((m) => m.isSent && m.seq === seq);
+  updateAckStatus(seq: number, status: AckStatus): void {
+    const index = this.messages.findLastIndex((m) => m.isSent && m.seq === seq);
     if (index !== -1) {
       // Create new message object to trigger reactivity
-      this.messages[index] = {
-        ...this.messages[index],
-        ackStatus: status
-      };
+      this.messages[index] = { ...this.messages[index], ackStatus: status };
       this.notifyListeners();
       this.saveToStorage();
-      return true;
     }
-    return false;
-  }
-
-  /**
-   * Find message by sequence number
-   */
-  findBySeq(seq: number): ChatMessage | undefined {
-    return this.messages.find((m) => m.seq === seq);
   }
 
   /**
@@ -136,13 +125,6 @@ export class MessageRepository {
     this.messages = [];
     this.notifyListeners();
     this.saveToStorage();
-  }
-
-  /**
-   * Get next sequence number
-   */
-  getNextSeq(): number {
-    return this.nextSeq;
   }
 
   /**

@@ -2,185 +2,92 @@
 #define LED_MANAGER_H
 
 #include <Arduino.h>
+#include <initializer_list>
+#include "common/FirmwareConfig.h"
+
+// Boards with an RGB LED add red and blue; other boards show every color on LED_PIN
+#ifndef LED_RED_PIN
+#define LED_RED_PIN LED_PIN
+#endif
+#ifndef LED_BLUE_PIN
+#define LED_BLUE_PIN LED_PIN
+#endif
+#ifndef LED_ACTIVE_LOW
+#define LED_ACTIVE_LOW 0
+#endif
 
 /**
- * @file LEDManager.h
- * @brief Simple helper to control a single-color or RGB status LED.
- *
- * The LEDManager is intentionally minimal: it provides setup, on/off and a
- * convenience blink method used for user-visible status indications. Boards
- * with an RGB LED pass red/blue pins; requesting a color whose pin is absent
- * falls back to green (the primary LED). The implementation uses Arduino GPIO APIs.
+ * @brief Non-blocking status LED: blink sequences plus a periodic heartbeat flash
  */
-
 class LEDManager
 {
 public:
-    enum class Color : uint8_t
+    enum Color : int
     {
-        Green,
-        Red,
-        Blue
+        Green = LED_PIN,
+        Red = LED_RED_PIN,
+        Blue = LED_BLUE_PIN
     };
 
-    /**
-     * @brief Construct a new LEDManager
-     * @param greenPin Primary LED pin (always required; used for heartbeat and fallback)
-     * @param redPin Optional red LED pin (-1 = not available)
-     * @param bluePin Optional blue LED pin (-1 = not available)
-     * @param activeLow True if the LEDs light when the pin is driven LOW
-     * @param hbIntervalMs Heartbeat interval in milliseconds (default: 1000)
-     * @param hbDurationMs Heartbeat blink duration in milliseconds (default: 50)
-     */
-    explicit LEDManager(int green, int red = -1, int blue = -1, bool lowActive = false,
-                        unsigned long hbIntervalMs = 1000, unsigned long hbDurationMs = 50)
-        : greenPin(green), redPin(red), bluePin(blue), activeLow(lowActive),
-          ledPin(green), blinkActive(false), blinkCount(0),
-          blinkTarget(0), blinkDuration(50), blinkDelay(200),
-          lastStateChange(0), ledState(false),
-          lastHeartbeat(0), heartbeatIntervalMs(hbIntervalMs), heartbeatDurationMs(hbDurationMs) {}
-
-    /**
-     * @brief Initialize the LED GPIOs. Sets the pin modes and ensures LEDs are off.
-     */
     void setup()
     {
-        for (int pin : {greenPin, redPin, bluePin})
+        for (int ledPin : {Green, Red, Blue})
         {
-            if (pin < 0)
-                continue;
-            pinMode(pin, OUTPUT);
-            write(pin, false); // Ensure LED is off initially
+            pinMode(ledPin, OUTPUT);
+            write(ledPin, false);
         }
     }
 
-    /**
-     * @brief Start a non-blocking blink sequence.
-     *
-     * @param times Number of blinks
-     * @param color LED color (falls back to green if that pin is unavailable)
-     * @param duration Time LED stays on in each blink in milliseconds (default: 50)
-     * @param delayBetween Delay between blinks in milliseconds (default: 200)
-     */
-    void blink(int times = 1, Color color = Color::Green, unsigned long duration = 50, unsigned long delayBetween = 200)
+    /// Start a blink sequence, replacing the current one
+    void blink(int times, Color color, uint32_t durationMs = LEDConstants::BLINK_DURATION_MS)
     {
-        if (blinkActive)
-            setOff(); // Don't leave a previous color lit
-        ledPin = pinFor(color);
-        blinkActive = true;
-        blinkTarget = times;
-        blinkCount = 0;
-        blinkDuration = duration;
-        blinkDelay = delayBetween;
-        lastStateChange = millis();
-        setOn(); // Start first blink
-        ledState = true;
+        write(pin, false); // Don't leave a previous color lit
+        pin = color;
+        onMs = durationMs;
+        blinksLeft = times;
+        set(true);
     }
 
-    /**
-     * @brief Update the LED state machine. Call this from the main loop.
-     *
-     * Handles both active blink sequences and periodic heartbeat when enabled.
-     */
-    void update()
+    /// Advance the state machine; returns the time in ms until the next call is due
+    uint32_t update()
     {
-        unsigned long now = millis();
+        const uint32_t phaseMs = lit ? onMs : blinksLeft > 0 ? LEDConstants::BLINK_PAUSE_MS
+                                                             : LEDConstants::HEARTBEAT_INTERVAL_MS;
+        const uint32_t elapsed = millis() - lastChange;
+        if (elapsed < phaseMs)
+            return phaseMs - elapsed;
 
-        if (blinkActive)
+        if (lit)
         {
-            unsigned long elapsed = (unsigned long)(now - lastStateChange);
-
-            if (ledState)
-            {
-                // LED is currently ON
-                if (elapsed >= blinkDuration)
-                {
-                    setOff();
-                    ledState = false;
-                    lastStateChange = now;
-                    blinkCount++;
-
-                    if (blinkCount >= blinkTarget)
-                    {
-                        blinkActive = false; // Completed all blinks
-                    }
-                }
-            }
-            else
-            {
-                // LED is currently OFF (between blinks)
-                if (elapsed >= blinkDelay && blinkCount < blinkTarget)
-                {
-                    setOn();
-                    ledState = true;
-                    lastStateChange = now;
-                }
-            }
+            blinksLeft--;
+            set(false);
+        }
+        else if (blinksLeft > 0)
+        {
+            set(true);
         }
         else
         {
-            // No active blink - check for heartbeat
-            if ((now - lastHeartbeat) >= heartbeatIntervalMs)
-            {
-                lastHeartbeat = now;
-                blink(1, Color::Green, heartbeatDurationMs, 0);
-            }
+            blink(1, Green, LEDConstants::HEARTBEAT_DURATION_MS);
         }
-    }
-
-    /// True while a blink sequence is running (needs fine-grained update() calls)
-    bool isBlinking() const { return blinkActive; }
-
-    /**
-     * @brief Turn the current LED on.
-     */
-    void setOn()
-    {
-        write(ledPin, true);
-    }
-
-    /**
-     * @brief Turn the current LED off.
-     */
-    void setOff()
-    {
-        write(ledPin, false);
+        return update();
     }
 
 private:
-    int pinFor(Color color) const
+    static void write(int ledPin, bool on) { digitalWrite(ledPin, on != (bool)LED_ACTIVE_LOW ? HIGH : LOW); }
+
+    void set(bool on)
     {
-        switch (color)
-        {
-        case Color::Red:
-            return redPin >= 0 ? redPin : greenPin;
-        case Color::Blue:
-            return bluePin >= 0 ? bluePin : greenPin;
-        default:
-            return greenPin;
-        }
+        write(pin, on);
+        lit = on;
+        lastChange = millis();
     }
 
-    void write(int pin, bool on)
-    {
-        digitalWrite(pin, (on != activeLow) ? HIGH : LOW);
-    }
-
-    int greenPin;
-    int redPin;
-    int bluePin;
-    bool activeLow;
-    int ledPin; // Pin of the color currently blinking
-    bool blinkActive;
-    int blinkCount;
-    int blinkTarget;
-    unsigned long blinkDuration;
-    unsigned long blinkDelay;
-    unsigned long lastStateChange;
-    bool ledState;
-    unsigned long lastHeartbeat;
-    unsigned long heartbeatIntervalMs;
-    unsigned long heartbeatDurationMs;
+    int pin = Green;
+    bool lit = false;
+    int blinksLeft = 0;
+    uint32_t onMs = 0;
+    uint32_t lastChange = 0;
 };
 
 #endif // LED_MANAGER_H

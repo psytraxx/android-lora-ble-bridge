@@ -251,23 +251,14 @@ class ChatViewModel @Inject constructor(
             val seq = seqCounter++
             pendingAckSeq = seq
 
-            val message = if (location != null) {
-                Message.TextMessage(
-                    seq = seq,
-                    text = text.uppercase(),
-                    hasGps = true,
-                    latitude = location.latitude,
-                    longitude = location.longitude,
-                    senderTime = System.currentTimeMillis() / 1000
-                )
-            } else {
-                Message.TextMessage(
-                    seq = seq,
-                    text = text.uppercase(),
-                    hasGps = false,
-                    senderTime = System.currentTimeMillis() / 1000
-                )
-            }
+            val message = Message.TextMessage(
+                seq = seq,
+                text = text.uppercase(),
+                hasGps = location != null,
+                latitude = location?.latitude,
+                longitude = location?.longitude,
+                senderTime = System.currentTimeMillis() / 1000
+            )
 
             // Add to chat UI
             val chatMessage = ChatMessage(
@@ -281,26 +272,22 @@ class ChatViewModel @Inject constructor(
             )
             messageRepository.addMessage(chatMessage)
 
-            // Send via BLE
-            val success = bleRepository.sendMessage(message)
+            // Disable send button until ACK or timeout
+            _uiState.value = _uiState.value.copy(canSendMessage = false)
 
+            // Send via BLE, with one retry
+            var success = bleRepository.sendMessage(message)
             if (!success) {
                 Log.e(TAG, "Failed to send message")
                 _toastMessage.emit("Send failed - will retry")
-
-                // Retry after delay
                 delay(1000)
-                if (bleRepository.isConnected()) {
-                    bleRepository.sendMessage(message)
-                }
-            } else {
-                Log.d(TAG, "Message sent successfully")
+                success = bleRepository.sendMessage(message)
+            }
 
-                // Disable send button until ACK or timeout
-                _uiState.value = _uiState.value.copy(canSendMessage = false)
-
-                // Schedule ACK timeout
+            if (success) {
                 scheduleAckTimeout(seq)
+            } else {
+                deliveryFailed(seq, "Message could not be sent")
             }
         }
     }
@@ -346,20 +333,24 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
-     * Schedule ACK timeout (5 seconds)
+     * Schedule ACK timeout
      * @see UC-3.3: Handle ACK Timeout
      */
     private fun scheduleAckTimeout(seq: Byte) {
         ackTimeoutJob?.cancel()
         ackTimeoutJob = viewModelScope.launch {
             delay(BleConstants.ACK_TIMEOUT_MS)
-            if (pendingAckSeq == seq) {
-                Log.d(TAG, "ACK timeout for seq $seq - marking as failed")
-                pendingAckSeq = null
-                messageRepository.updateAckStatus(seq, AckStatus.FAILED)
-                _uiState.value = _uiState.value.copy(canSendMessage = true)
-                _toastMessage.tryEmit("Message delivery failed (no ACK)")
-            }
+            deliveryFailed(seq, "Message delivery failed (no ACK)")
+        }
+    }
+
+    private fun deliveryFailed(seq: Byte, reason: String) {
+        if (pendingAckSeq == seq) {
+            Log.d(TAG, "$reason (seq $seq)")
+            pendingAckSeq = null
+            messageRepository.updateAckStatus(seq, AckStatus.FAILED)
+            _uiState.value = _uiState.value.copy(canSendMessage = true)
+            _toastMessage.tryEmit(reason)
         }
     }
 
@@ -381,8 +372,9 @@ class ChatViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        bleRepository.onDestroy()
-        locationRepository.onDestroy()
+        // The repositories are singletons and outlive this ViewModel
+        bleRepository.disconnect()
+        locationRepository.cancelSingleUpdate()
     }
 }
 
