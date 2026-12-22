@@ -19,7 +19,7 @@ cd pwa && bun install && bun run dev  # bun run build, bun run test (vitest)
 ## Firmware rules
 - TX goes only through `LoRaManager::queueTransmit()`. Collision avoidance is CAD with backoff (`CAD_*` in `FirmwareConfig.h`). Never `delay()` before an ACK or call `startTransmit()` directly.
 - Don't block in the main loop: everything is a non-blocking state machine.
-- After deep sleep, check the wake source: a LoRa wake must go back to receive the packet, and a button wake must not.
+- After deep sleep, check the wake source: a LoRa wake must go back to receive the packet, and a button wake must not. On the nRF52 both look the same in the reset reason, so `isLoraWakeUp()` also checks that DIO1 is HIGH.
 - `PlatformTraits.h` per platform are compile-time traits: no virtual functions.
 
 ## Ask first

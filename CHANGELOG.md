@@ -1,5 +1,23 @@
 ## Changelog
 
+### 2026-12-22
+
+**Changed**
+- Longer battery life on the boards: the ESP32 clocks its processor down further when idle, idle Bluetooth links wake the board about once a second instead of five times, and the board goes back to sleep after 3 seconds when it was woken by something other than a text message.
+- A message sent from the phone can take up to a second longer to reach the board, a side effect of the idle Bluetooth savings.
+- On the nRF52 board the blue LED no longer blinks while waiting for a phone or stays lit while connected.
+- Updated all dependencies, including the radio library (RadioLib 8), and removed a lot of duplicate and unused code in the firmware, the Android app and the PWA.
+- ESP32 boards store waiting messages in a new format. Messages still waiting on a board when it is updated are lost, so connect a phone first.
+
+**Fixed**
+- Waking the nRF52 board with its button could deliver and acknowledge the previous message a second time.
+- A message that arrived while the phone was connecting could be lost; it is now stored and delivered once the phone is ready.
+- Android: messages were marked as failed after 5 seconds although the confirmation can take longer. It now waits 10 seconds, like the PWA.
+- Android: device info was never shown on Android 10 to 12.
+- Android: the app could no longer connect after it was closed and reopened, until it was force-stopped.
+- Android: sending stayed blocked after a message could not be handed to the board.
+- PWA: after 256 messages, a confirmation could be shown on an old message instead of the new one.
+
 ### 2026-09-12
 
 **Changed**

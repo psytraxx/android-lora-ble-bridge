@@ -68,16 +68,18 @@ graph TD
 - **Zero runtime overhead** (no virtual functions)
 - **Loop-based architecture** - Non-blocking state machines on both platforms
 - **Deep sleep support** - Wake-up reason detection to prevent message loops
-- **Power optimized** - 160 MHz CPU, multiple weeks battery life (SX1262)
+- **Power optimized** - CPU scales 40-160 MHz, idle BLE links skip events, short wake windows, multiple weeks battery life (SX1262)
 - **Supported platforms:** ESP32, nRF52
 - **Supported radios:** SX1262 (autonomous duty cycle)
 
 **Key Components:**
 - `unified_main.cpp` - Single entry point with setup()/loop() pattern
-- `PlatformTraits.h` - Platform-specific type definitions
-- `BLEManager` - BLE integration (NimBLE on ESP32, Arduino BLE on nRF52)
+- `PlatformTraits.h` - Platform-specific power, wake-up and sleep functions
+- `BLEManager` - BLE integration (NimBLE on ESP32, Bluefruit on nRF52)
 - `LoRaManager` - RadioLib integration with SX1262 support
-- `MessageQueue` - Simple queue for BLE↔LoRa message passing
+- `MessageQueue` - Queue from the BLE task to the main loop
+- `MessageBuffer` - Persistent buffer for messages waiting for a phone (`BufferStorage`: NVS on ESP32, LittleFS on nRF52)
+- `Battery` - Charge level from the battery voltage
 - Platform-specific managers with non-blocking operations
 
 ## Project Structure
@@ -212,7 +214,7 @@ On read, the firmware populates fresh battery voltage, last received RSSI/SNR, a
 
 **Configuration:**
 - LoRa settings configured in `firmware/include/common/FirmwareConfig.h`
-- Default: ESP32 433.92 MHz / nRF52 869.525 MHz (EU868), SF11, BW125 kHz, CR4/7, 22 dBm TX, 64-symbol preamble, 160 MHz CPU
+- Default: ESP32 433.92 MHz / nRF52 869.525 MHz (EU868), SF11, BW125 kHz, CR4/7, 22 dBm TX, 64-symbol preamble, 40-160 MHz CPU
 - Device name auto-generated from chip ID
 - Deep sleep with wake-up reason detection for proper handling
 
@@ -285,24 +287,18 @@ cd android
 
 ### LoRa Module Configuration
 
-**Current Configuration (v3.6 - February 2026):**
-- **Frequency**: 433.92 MHz (worldwide ISM band)
-- **Bandwidth**: 250 kHz (faster data rate, moderate range)
+**Current Configuration:**
+- **Frequency**: 433.92 MHz (ESP32 boards) / 869.525 MHz (nRF52, EU868)
+- **Bandwidth**: 125 kHz
 - **Spreading Factor**: 11 (excellent range and reliability)
-- **Coding Rate**: 4/5 (CR5, lightweight error correction)
-- **TX Power**: 20 dBm (100 mW)
+- **Coding Rate**: 4/7 (strong error correction)
+- **TX Power**: 22 dBm (~160 mW)
 - **Preamble**: 64 symbols (extended for direct wake-up of duty-cycled receivers)
 - **Range**: ~10-25 km typical
 
-**Regional Power Limits:**
-- EU (433 MHz): 2 dBm max (current config exceeds, adjust for EU compliance)
-- US (433 MHz): 17 dBm max ✓
-- US (915 MHz): 30 dBm max
-- Australia: 14 dBm (433 MHz) ✓ / 30 dBm (915 MHz)
+**Regional power limits:** check the rules for your region and band, and lower `LORA_TX_POWER` in `platformio.ini` if needed. 22 dBm exceeds what many regions allow on 433 MHz without a license.
 
-**Antenna:** Use antenna tuned for 433 MHz (~17 cm for quarter-wave)
-
-**Note:** Current TX power (20 dBm) complies with US/AU regulations but exceeds EU limit. For EU operation, reduce to 2 dBm in `platformio.ini`.
+**Antenna:** Use an antenna tuned for your board's frequency (quarter-wave: ~17 cm for 433 MHz, ~8.6 cm for 869 MHz)
 
 ## Message Buffering
 
@@ -366,7 +362,7 @@ The firmware (ESP32/nRF52) buffers up to 10 messages when your phone is disconne
 | Feature | ESP32 | nRF52 |
 |---------|-------|-------|
 | Architecture | Loop-based (Arduino) | Loop-based (Arduino) |
-| BLE Stack | NimBLE | Arduino BLE |
+| BLE Stack | NimBLE | Bluefruit |
 | Power Management | Deep sleep support | SoftDevice power modes |
 | Radio Support | SX1262 | SX1262 |
 | Flash/RAM | 8MB / 327KB | 1MB / 256KB |
@@ -374,51 +370,23 @@ The firmware (ESP32/nRF52) buffers up to 10 messages when your phone is disconne
 
 See **[protocol.md](protocol.md)** for detailed protocol specifications.
 
-## Deep Sleep & Power Management (ESP32)
+## Deep Sleep & Power Management
 
-### Wake-Up Sources
+The board sleeps after 60 s without BLE or LoRa activity while the SX1262 keeps listening on its own (duty-cycle RX). Two things wake it:
 
-ESP32 supports two wake-up sources for deep sleep:
+- **LoRa packet (DIO1 HIGH):** the firmware reads the waiting packet from the radio. A text message is acknowledged, stored, and advertised to the phone for another 60 s. Anything else (noise, CRC error, another node's ACK) puts the board back to sleep after 3 s.
+- **Button (LOW):** starts normally and advertises for 60 s.
 
-**EXT0 (LoRa DIO0/DIO1 HIGH):**
-- Triggered when LoRa radio receives a packet
-- Used for remote wake-up via LoRa messages
-- Resume LoRa to receive the incoming message
+`Platform::isLoraWakeUp()` tells the two apart: the ESP32 has separate wake sources (EXT0/EXT1), and the nRF52 checks whether the radio still holds DIO1 HIGH.
 
-**EXT1 (Button LOW):**
-- Triggered when user presses button
-- Used for manual wake-up
+While awake:
 
-### Wake-Up Reason Detection
+- The ESP32 scales its CPU between 40 and 160 MHz. Light sleep stays off because it disturbs channel detection and packet handling.
+- The main loop blocks until an interrupt, a BLE event or the next due action.
+- Once the phone has subscribed, the BLE link runs at a 200 ms interval and the board may skip 4 of 5 events while idle. A message from the phone can therefore take up to about 1 s to reach the board.
+- Debug logs are compiled out. Add `-DLOG_DEBUG=1` to `build_flags` to get them back.
 
-```cpp
-// In setup() after boot/wake
-esp_sleep_wakeup_cause_t reason = esp_sleep_get_wakeup_cause();
-
-switch(reason) {
-    case ESP_SLEEP_WAKEUP_EXT0:  // LoRa wake
-        // Resume LoRa to receive incoming message
-        break;
-    case ESP_SLEEP_WAKEUP_EXT1:  // Button wake
-        // User-initiated wake
-        break;
-    default:  // Cold boot
-        break;
-}
-```
-
-**RTC Memory:** Use `RTC_DATA_ATTR` for variables that persist across deep sleep:
-```cpp
-RTC_DATA_ATTR int bootCount = 0;  // Survives deep sleep
-```
-
-### Power Optimization
-
-**CPU Frequency:** Set to 160 MHz (instead of 240 MHz) for 30-40% power reduction
-**Sleep Method:** Use `enterDeepSleep()` for semantic clarity
-**Battery Life:**
-- SX1262 autonomous duty cycle: Multiple weeks on 2500 mAh
-- Active mode (160 MHz): ~30-40% less power than 240 MHz
+The timeouts are in `PowerConstants` and the BLE parameters in `BLEConstants` (`firmware/include/common/FirmwareConfig.h`).
 
 ## Message Flow & ACK Timing
 
@@ -494,19 +462,15 @@ gantt
 ```cpp
 // firmware/include/common/FirmwareConfig.h
 CAD_MAX_RETRIES       = 5;    // Force-transmit after this many busy detections
-CAD_BACKOFF_BASE_MS   = 50;   // Base backoff between retries
-CAD_BACKOFF_JITTER_MS = 100;  // Random jitter per retry
+CAD_BACKOFF_BASE_MS   = 500;  // Base backoff between retries
+CAD_BACKOFF_JITTER_MS = 1000; // Random jitter per retry
 ```
-- **Purpose**: Ensures channel is free before transmitting ACK — replaces manual `getAckDelay()`
+- **Purpose**: Ensures channel is free before transmitting ACK
 - **Collision Avoidance**: Multiple receivers each run `radio->scanChannel()` independently; natural CAD timing staggers simultaneous ACKs
 - **Flow**: free → transmit immediately; busy → backoff + retry up to 5×, then force-transmit
 
 **2. RX Mode Settle Time (50ms)**
-```cpp
-// firmware/src/common/LoRaManager.cpp
-delay(LoRaConstants::RX_SETTLE_TIME_MS);  // 50ms
-loraManager.startReceive(true);
-```
+`LoRaManager` waits `RX_SETTLE_TIME_MS` after a transmission (without blocking) before it starts receiving.
 - **Purpose**: Radio hardware needs time to stabilize in receive mode
 - **Why 50ms**: SX127x/SX126x mode transitions require 10-30ms, 50ms ensures stability
 
@@ -519,7 +483,7 @@ loraManager.startReceive(true);
 | **Preamble** | Included | 64-symbol preamble for duty-cycled receivers |
 | **Mode Switch (TX→RX)** | 10-50ms | Radio mode transition |
 | **RX Settle** | 50ms | Additional settle time in code |
-| **CAD Check** | ~0-500ms | Channel Activity Detection before ACK TX (backoff if busy) |
+| **CAD Check** | ~0-1.5s per retry | Channel Activity Detection before ACK TX (backoff if busy) |
 | **ACK Airtime** | ~1.4s | ACK packet (2 bytes) at SF11, BW125kHz, 64-preamble |
 
 ### Why These Timings Matter
@@ -543,11 +507,11 @@ CAD constants are in `firmware/include/common/FirmwareConfig.h`:
 
 ```cpp
 constexpr int CAD_MAX_RETRIES       = 5;    // Max busy detections before force-TX
-constexpr int CAD_BACKOFF_BASE_MS   = 50;   // Base backoff between retries
-constexpr int CAD_BACKOFF_JITTER_MS = 100;  // Random jitter per retry
+constexpr int CAD_BACKOFF_BASE_MS   = 500;  // Base backoff between retries
+constexpr int CAD_BACKOFF_JITTER_MS = 1000; // Random jitter per retry
 ```
 
-`getAckDelay()` has been removed — collision avoidance is handled by CAD instead of a fixed delay. Increase `CAD_MAX_RETRIES` for denser deployments with more simultaneous receivers.
+Increase `CAD_MAX_RETRIES` for denser deployments with more simultaneous receivers.
 
 If you change LoRa parameters (SF, BW, CR, preamble), reflash all devices — CAD detection thresholds are handled by RadioLib automatically.
 
@@ -560,21 +524,19 @@ If you change LoRa parameters (SF, BW, CR, preamble), reflash all devices — CA
 
 **Log messages to watch:**
 ```bash
-# ESP32 Sender
-"LoRa TX successful"
-"Packet sent successfully!"
-# Then should see within ~1 second:
-"LoRa RX: received 2 bytes"  # ACK received!
+# Sender
+"LoRa transmission complete"
+# Then should see within a few seconds:
+"LoRa packet received: 2 bytes, ..."  # ACK received!
 
-# ESP32 Receiver
-"LoRa RX: received X bytes"
-"Sending ACK for seq: N"
-"ACK sent successfully"
+# Receiver
+"LoRa packet received: X bytes, ..."
+"LoRa transmission complete"          # ACK sent
 ```
 
 **If ACKs are missing:**
 1. Verify LoRa parameters match on all devices (SF, BW, CR must be identical)
-2. Check serial logs for `CAD: channel free` / `CAD: channel busy` / `CAD: max retries reached`
+2. Check serial logs for `CAD: channel busy` / `CAD: max retries reached`
 3. Increase `CAD_MAX_RETRIES` in FirmwareConfig.h if channel is consistently busy
 4. Verify `RX_SETTLE_TIME_MS` is sufficient for your hardware (default: 50ms)
 
