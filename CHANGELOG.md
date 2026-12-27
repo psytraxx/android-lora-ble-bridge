@@ -2,6 +2,9 @@
 
 ### 2026-12-27
 
+**Added**
+- A serial monitor script for the nRF52 board that waits while the board sleeps and reconnects by itself when it wakes up.
+
 **Fixed**
 - Connecting to the nRF52 board could hang for 30 seconds and then drop, even though the app briefly showed it as connected. It now connects within a few seconds.
 

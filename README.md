@@ -184,6 +184,11 @@ cd firmware
 ~/.platformio/penv/bin/pio run -e xiao_nrf52840 --target upload --target monitor
 ```
 
+To follow the serial log of the nRF52 across deep sleep and resets (waits for the board and reconnects):
+```bash
+cd firmware && scripts/monitor.sh [logfile]
+```
+
 ### BLE Device Info Characteristic
 
 A read-only BLE characteristic under the custom LoRa service provides on-demand device status (battery, signal quality, radio config). Clients read this characteristic to populate the "Device Info" dialog.
