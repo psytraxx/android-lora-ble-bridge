@@ -1,14 +1,31 @@
 #include "common/ButtonManager.h"
+#include "common/LoopWake.h"
+#include <Arduino.h>
 
-// Single-button boards: the ISR has no user argument on all supported
-// platforms, so the trampoline dispatches through this instance pointer.
-ButtonManager *ButtonManager::instance = nullptr;
+static constexpr uint32_t DEBOUNCE_MS = 200;
+static volatile bool pressed = false;
 
-void LOOP_WAKE_ISR_ATTR ButtonManager::isrTrampoline()
+static void LOOP_WAKE_ISR_ATTR onPress()
 {
-    if (instance != nullptr)
-    {
-        instance->pressedFlag = true;
-    }
+    pressed = true;
     LoopWake::signalFromISR();
+}
+
+void Button::setup()
+{
+    pinMode(WAKE_BUTTON, INPUT_PULLUP);
+    attachInterrupt(digitalPinToInterrupt(WAKE_BUTTON), onPress, FALLING);
+}
+
+bool Button::wasPressed()
+{
+    static uint32_t lastPressMs = 0;
+
+    if (!pressed)
+        return false;
+    pressed = false;
+    if (millis() - lastPressMs < DEBOUNCE_MS)
+        return false;
+    lastPressMs = millis();
+    return true;
 }

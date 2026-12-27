@@ -195,7 +195,7 @@ This document outlines all use cases extracted from the existing Android applica
 9. System serializes message using Protocol
 10. System sends via BLE RX characteristic
 11. System disables send button (waiting for ACK)
-12. System schedules ACK timeout (5 seconds)
+12. System schedules ACK timeout (10 seconds)
 13. System schedules auto-disconnect (30 seconds)
 14. System clears message input
 
@@ -234,12 +234,12 @@ This document outlines all use cases extracted from the existing Android applica
 
 ### UC-3.3: Handle ACK Timeout
 **Actor:** System
-**Trigger:** 5 seconds elapsed without ACK
+**Trigger:** 10 seconds elapsed without ACK
 **Preconditions:**
 - Message sent, waiting for ACK
 
 **Flow:**
-1. After 5 seconds, timeout fires
+1. After 10 seconds, timeout fires
 2. System re-enables send button
 3. Message remains in PENDING status (clock icon)
 

@@ -20,13 +20,7 @@ for (let i = 0; i < CHAR_SET.length; i++) {
  * Validates if text contains only supported characters
  */
 export function isValidText(text: string): boolean {
-  const upper = text.toUpperCase();
-  for (let i = 0; i < upper.length; i++) {
-    if (!charToIndex.has(upper[i])) {
-      return false;
-    }
-  }
-  return true;
+  return getUnsupportedChars(text).length === 0;
 }
 
 /**
@@ -42,6 +36,9 @@ export function getUnsupportedChars(text: string): string[] {
   }
   return Array.from(unsupported);
 }
+
+/** Bytes needed for charCount characters of 6 bits */
+const packedLength = (charCount: number) => Math.ceil((charCount * 6) / 8);
 
 /**
  * Packs text into 6-bit encoded bytes
@@ -68,8 +65,7 @@ export function pack6Bit(text: string): Uint8Array {
   }
 
   const charCount = upper.length;
-  const packedLength = Math.floor((charCount * 6 + 7) / 8);
-  const packed = new Uint8Array(packedLength);
+  const packed = new Uint8Array(packedLength(charCount));
 
   let bitOffset = 0;
 
@@ -111,7 +107,7 @@ export function unpack6Bit(packed: Uint8Array, charCount: number): string {
     throw new Error(`Character count ${charCount} exceeds maximum ${MAX_TEXT_LENGTH}`);
   }
 
-  const expectedLength = Math.floor((charCount * 6 + 7) / 8);
+  const expectedLength = packedLength(charCount);
   if (packed.length < expectedLength) {
     throw new Error(
       `Insufficient packed data: expected ${expectedLength} bytes, got ${packed.length}`
@@ -145,21 +141,9 @@ export function unpack6Bit(packed: Uint8Array, charCount: number): string {
 }
 
 /**
- * Calculates packed byte length for given character count
- */
-export function calculatePackedLength(charCount: number): number {
-  return Math.floor((charCount * 6 + 7) / 8);
-}
-
-/**
- * Calculates actual byte size of a text message for display
- * Format: Type(1) + Seq(1) + CharCount(1) + PackedLen(1) + Packed(N) + HasGPS(1) + [GPS(8)]
+ * Size in bytes of a text message on air, for display:
+ * Type(1) + Seq(1) + CharCount(1) + PackedLen(1) + Packed(N) + HasGPS(1) + [GPS(8)] + SenderTime(4)
  */
 export function calculateMessageSize(text: string, hasGps: boolean): number {
-  const charCount = text.length;
-  const packedLength = calculatePackedLength(charCount);
-  const headerSize = 4; // Type + Seq + CharCount + PackedLen
-  const gpsSize = hasGps ? 9 : 1; // HasGPS byte + optional Lat(4) + Lon(4)
-
-  return headerSize + packedLength + gpsSize;
+  return 9 + packedLength(text.length) + (hasGps ? 8 : 0);
 }

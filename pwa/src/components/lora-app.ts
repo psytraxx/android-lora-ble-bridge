@@ -5,7 +5,7 @@
 
 import { html, LitElement } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { MESSAGE_TYPE, type Message, PROTOCOL, type TextMessage } from '../protocol';
+import { ACK_TIMEOUT_MS, MESSAGE_TYPE, type Message, type TextMessage } from '../protocol';
 import type { DeviceInfo } from '../protocol/types';
 import { bleService, ConnectionState, type KnownDevice } from '../services/BleService';
 import { locationService } from '../services/LocationService';
@@ -442,7 +442,7 @@ export class LoraApp extends LitElement {
       this.ackTimeouts.delete(seq);
       // Mark message as failed
       messageRepository.updateAckStatus(seq, AckStatus.FAILED);
-    }, PROTOCOL.ACK_TIMEOUT_MS);
+    }, ACK_TIMEOUT_MS);
 
     this.ackTimeouts.set(seq, timeout);
   }

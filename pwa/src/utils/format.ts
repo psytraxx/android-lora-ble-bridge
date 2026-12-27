@@ -18,10 +18,3 @@ export function formatTime(timestamp: number): string {
 export function formatMapsUrl(latitude: number, longitude: number): string {
   return `https://www.google.com/maps?q=${latitude},${longitude}`;
 }
-
-/**
- * Format byte size
- */
-export function formatBytes(bytes: number): string {
-  return `${bytes} B`;
-}

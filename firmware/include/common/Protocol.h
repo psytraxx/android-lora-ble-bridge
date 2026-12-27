@@ -53,8 +53,6 @@ public:
 
     Message() : type(MessageType::Text), textData{}, ackData{} {}
 
-    static Message createText(uint8_t seq, const char *text);
-    static Message createTextWithGps(uint8_t seq, const char *text, int32_t lat, int32_t lon);
     static Message createAck(uint8_t seq);
 
     /// Serializes the message into the provided buffer.

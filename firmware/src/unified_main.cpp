@@ -1,589 +1,239 @@
-//! Unified Firmware for LoRa-BLE Bridge (Trait-Based Architecture)
+//! Firmware of the LoRa-BLE bridge, for all platforms
 //!
-//! This single main.cpp works on both ESP32 and nRF52 by using platform traits.
-//! Platform-specific behavior is selected at compile-time via PlatformTraits.
+//! Platform differences are resolved at compile time: PlatformTraits.h, BLEManager,
+//! Battery and BufferStorage have one implementation per platform in esp32/ and nrf52/.
 //!
-//! Architecture:
-//! - Single main.cpp for all platforms
-//! - Platform traits provide types, constants, and platform-specific operations
-//! - No virtual functions, no runtime overhead
-//! - Clean separation of platform-specific vs common code
+//! Everything except the BLE stack callbacks and the ISRs runs in loop().
 
+#include <Adafruit_SleepyDog.h>
 #include <Arduino.h>
-#include <memory>
-#include "common/Logging.h"
-#include "common/Protocol.h"
-#include "common/LoRaManager.h"
-#include "common/MessageQueue.h"
+#include "common/Battery.h"
+#include "common/ButtonManager.h"
 #include "common/FirmwareConfig.h"
 #include "common/LEDManager.h"
+#include "common/LoRaManager.h"
+#include "common/Logging.h"
 #include "common/LoopWake.h"
-#include "common/ButtonManager.h"
+#include "common/MessageBuffer.h"
+#include "common/MessageQueue.h"
+#include "common/Protocol.h"
 
-// Platform-specific FreeRTOS includes
-#if defined(ARDUINO_ARCH_ESP32)
-#include <freertos/FreeRTOS.h>
-#include <freertos/timers.h>
-#elif defined(ARDUINO_ARCH_NRF52)
-#include <FreeRTOS.h>
-#include <timers.h>
-#endif
-
-static const char *TAG = "Main";
-
-// Select platform traits based on build target
 #if defined(ARDUINO_ARCH_ESP32)
 #include "esp32/PlatformTraits.h"
-using Platform = ESP32PlatformTraits;
-#define PLATFORM_NAME "ESP32"
-#ifdef ENABLE_OLED_DISPLAY
-#include "esp32/DisplayManager.h"
-#endif
 #elif defined(ARDUINO_ARCH_NRF52)
 #include "nrf52/PlatformTraits.h"
-using Platform = NRF52PlatformTraits;
-#define PLATFORM_NAME "nRF52"
 #else
 #error "Unsupported platform"
 #endif
 
-// ============================================================================
-// Global Managers (using platform-specific types)
-// ============================================================================
+#ifdef ENABLE_OLED_DISPLAY
+#include "esp32/DisplayManager.h"
+#endif
 
-// Use unique_ptr for heap-allocated managers (clarifies ownership, zero runtime cost)
-static std::unique_ptr<typename Platform::BLEManager> bleManager;
-static typename Platform::StorageManager *storageManager = nullptr;
+static const char *TAG = "Main";
 
-// Static storage for manager instances (avoids heap allocation)
-static typename Platform::StorageManager storageManagerInstance;
+static DeviceInfoData provideDeviceInfo();
+static void onLoRaReceived(const LoRaPacket &packet);
+static void onLoRaTransmitted(bool success);
 
-// Message queues
 static MessageQueue bleToLoraQueue;
-static MessageQueue loraToBleQueue;
+static MessageBuffer messageBuffer; // Text messages waiting for a BLE client
+static Platform::BLEManager bleManager(bleToLoraQueue, provideDeviceInfo);
+static LoRaManager loraManager(onLoRaReceived, onLoRaTransmitted);
+static LEDManager ledManager;
 
-// LoRa manager instance
-static std::unique_ptr<LoRaManager> loraManager;
+static uint32_t awakeUntil = 0;     // millis() at which deep sleep is due
+static uint32_t bleConnectedAt = 0; // millis() of the last BLE connect
+static bool bleWasConnected = false;
 
-#ifdef LED_PIN
-#ifndef LED_RED_PIN
-#define LED_RED_PIN -1
-#endif
-#ifndef LED_BLUE_PIN
-#define LED_BLUE_PIN -1
-#endif
-#ifndef LED_ACTIVE_LOW
-#define LED_ACTIVE_LOW 0
-#endif
-static std::unique_ptr<LEDManager> ledManager(new LEDManager(LED_PIN, LED_RED_PIN, LED_BLUE_PIN, LED_ACTIVE_LOW,
-                                                             LEDConstants::HEARTBEAT_INTERVAL_MS, LEDConstants::HEARTBEAT_DURATION_MS));
-#endif
-
-#ifdef WAKE_BUTTON
-static ButtonManager buttonManager(WAKE_BUTTON);
-#endif
-
-// Deep sleep inactivity timer
-static TimerHandle_t deepSleepTimerHandle = nullptr;
-
-// Set by the inactivity timer (timer service task); deep sleep is entered from loop()
-// so radio SPI access never races with loraManager->process()
-static volatile bool sleepRequested = false;
-
-// Deadline after which the BLE GATT stack is considered ready for use.
-// Avoids blocking the main loop after connection (replaces delay(500) in callback).
-static uint32_t bleGattReadyAt = 0;
-
-// Last received LoRa signal quality (updated on every LoRa receive)
+// Signal quality of the last received packet
 static int lastRssi = 0;
 static float lastSnr = 0.0f;
 
-#ifdef ENABLE_OLED_DISPLAY
-static bool isBleConnected = false;
-#endif
-
-// ============================================================================
-// Forward Declarations
-// ============================================================================
-
-void onBleConnected();
-void onBleDisconnected();
-void onLoRaReceived(const LoRaPacket &packet);
-void onLoRaTransmitted(bool success);
-void handleBleMessage(const Message &msg);
-DeviceInfoData provideDeviceInfo();
-
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-/**
- * @brief Reset inactivity timer on activity (BLE or LoRa events)
- */
-static inline void resetInactivityTimer()
+/// Stay awake for at least another durationMs
+static void extendAwake(uint32_t durationMs = PowerConstants::INACTIVITY_TIMEOUT_MS)
 {
-    if (deepSleepTimerHandle != nullptr)
-    {
-        xTimerReset(deepSleepTimerHandle, 0);
-    }
+    const uint32_t until = millis() + durationMs;
+    if ((int32_t)(until - awakeUntil) > 0)
+        awakeUntil = until;
 }
 
-/**
- * @brief Device info provider callback for BLEManager
- *
- * Called on-demand when the client reads the device info characteristic.
- * Returns fresh battery level, stored RSSI/SNR, and compile-time LoRa config.
- */
-DeviceInfoData provideDeviceInfo()
+static void updateDisplay()
+{
+#ifdef ENABLE_OLED_DISPLAY
+    DisplayManager::update(bleManager.isConnected(), lastRssi, lastSnr, Battery::readLevel());
+#endif
+}
+
+static DeviceInfoData provideDeviceInfo()
 {
     DeviceInfoData info;
-    info.batteryLevel = Platform::readBatteryLevel();
+    info.batteryLevel = Battery::readLevel();
     info.rssi = static_cast<int16_t>(lastRssi);
     info.snrX100 = static_cast<int16_t>(lastSnr * 100);
     info.txPower = static_cast<int8_t>(LoRaConstants::TX_POWER);
-    info.frequencyHz = static_cast<uint32_t>(LoRaConstants::FREQUENCY * 1000000);
-    info.bandwidthHz = static_cast<uint32_t>(LoRaConstants::BANDWIDTH * 1000);
+    info.frequencyHz = LoRaConstants::FREQUENCY_HZ;
+    info.bandwidthHz = LoRaConstants::BANDWIDTH_HZ;
     info.spreadingFactor = LoRaConstants::SPREADING_FACTOR;
     info.codingRate = LoRaConstants::CODING_RATE;
     return info;
 }
 
-/**
- * @brief FreeRTOS timer callback for inactivity timeout (deep sleep trigger)
- *
- * Runs in the timer service task, so it only requests sleep; loop() performs
- * the shutdown sequence on the main task (see enterDeepSleep()).
- * The timer is reset on any BLE or LoRa activity.
- *
- * @param xTimer Handle of the timer that triggered this callback
- */
-static void deepSleepTimerCallback(TimerHandle_t xTimer)
+static bool transmit(const Message &msg)
 {
-    (void)xTimer; // Unused parameter
-
-    sleepRequested = true;
-    LoopWake::signal();
+    uint8_t buf[BufferConstants::MAX_PROTOCOL_MESSAGE];
+    const int len = msg.serialize(buf, sizeof(buf));
+    return len > 0 && loraManager.queueTransmit(buf, (size_t)len);
 }
 
-/**
- * @brief Put radio into duty-cycle RX, stop BLE and enter deep sleep (main task only)
- */
+/// Setup failed for good: the watchdog restarts the device
+[[noreturn]] static void halt(const char *reason)
+{
+    LOG_E(TAG, "%s, restarting", reason);
+    while (true)
+        delay(1000);
+}
+
 static void enterDeepSleep()
 {
-    LOG_I(TAG, "Inactivity timeout - entering deep sleep...");
-
-    // Start LoRa in duty cycle mode before sleep
-    if (loraManager != nullptr)
-    {
-        if (!loraManager->startReceive(true))
-        {
-            LOG_E(TAG, "Failed to start LoRa continuous receive mode!");
-        }
-    }
-
-    // Stop BLE advertising
-    if (bleManager != nullptr)
-    {
-        bleManager->stopAdvertising();
-    }
-
+    LOG_I(TAG, "Inactive, going to sleep");
+    loraManager.startReceive(true); // The radio keeps listening and wakes us
+    bleManager.stopAdvertising();
 #ifdef ENABLE_OLED_DISPLAY
-    DisplayManager::clear();
+    DisplayManager::shutdown();
 #endif
-
-    // Enter deep sleep (does not return)
     Platform::enterDeepSleep();
-
-    // Should never reach here
-    LOG_E(TAG, "Failed to enter deep sleep mode!");
 }
-
-// ============================================================================
-// Setup
-// ============================================================================
 
 void setup()
 {
-    // Initialize Serial
     Serial.begin(115200);
+    LOG_I(TAG, "=== LoRa-BLE Bridge (%s) ===", Platform::NAME);
 
-    LOG_I(TAG, "\n\n=== LoRa-BLE Bridge (Trait-Based) ===");
-    LOG_I(TAG, "Platform: %s", PLATFORM_NAME);
-    LOG_I(TAG, "Base Device: %s", BASE_DEVICE_NAME);
-
-    // Platform-specific initialization
-    Platform::initializeWatchdog();
+    Watchdog.enable(WatchdogConstants::TIMEOUT_SECONDS * 1000);
     Platform::initializePower();
-
+    ledManager.setup();
+    Button::setup();
 #ifdef ENABLE_OLED_DISPLAY
     DisplayManager::init();
-    DisplayManager::update(false, 0, 0.0f, Platform::readBatteryLevel());
 #endif
 
-#ifdef LED_PIN
-    ledManager->setup();
-#endif
+    if (!messageBuffer.begin())
+        LOG_E(TAG, "Storage initialization failed, messages will not survive a reset");
 
-#ifdef WAKE_BUTTON
-    buttonManager.setup();
-    LOG_I(TAG, "User button on pin %d (active LOW)", (int)WAKE_BUTTON);
-#endif
-
-    // Initialize storage manager (static allocation)
-    storageManager = &storageManagerInstance;
-    if (!storageManager->begin())
-    {
-        LOG_I(TAG, "Storage initialization failed!");
-    }
-
-    // Construct device name with MAC suffix
     char deviceName[32];
-    String macSuffix = Platform::getMacSuffix();
-    snprintf(deviceName, sizeof(deviceName), "%s-%s", BASE_DEVICE_NAME, macSuffix.c_str());
-    LOG_I(TAG, "Device: %s", deviceName);
+    snprintf(deviceName, sizeof(deviceName), "%s-%04X", BASE_DEVICE_NAME, Platform::getMacSuffix());
+    LOG_I(TAG, "Device name: %s", deviceName);
+    if (!bleManager.setup(deviceName))
+        halt("BLE initialization failed");
+    bleManager.startAdvertising();
 
-    // Initialize BLE manager (heap allocation required due to different constructors)
-    // Both platforms now use queue-based message handling
-    bleManager = std::unique_ptr<typename Platform::BLEManager>(new typename Platform::BLEManager(&bleToLoraQueue));
+    // A LoRa wake is only worth a full awake window if it brought a text message, in
+    // which case onLoRaReceived() extends it
+    const bool loraWake = Platform::isLoraWakeUp();
+    awakeUntil = millis();
+    extendAwake(loraWake ? PowerConstants::EMPTY_WAKE_TIMEOUT_MS : PowerConstants::INACTIVITY_TIMEOUT_MS);
+    if (!loraManager.begin(loraWake))
+        halt("LoRa initialization failed");
 
-    if (!bleManager->setup(deviceName))
-    {
-        LOG_I(TAG, "BLE initialization failed!");
-        while (1)
-            ;
-    }
-    bleManager->setConnectionCallbacks(onBleConnected, onBleDisconnected);
-    bleManager->setInfoDataProvider(provideDeviceInfo);
-    bleManager->startAdvertising();
-
-    // Initialize LoRa manager (heap allocation required due to runtime pin configuration)
-#if defined(LORA_RF_SWITCH)
-    loraManager = std::unique_ptr<LoRaManager>(new LoRaManager(
-        LORA_SCK,
-        LORA_MISO,
-        LORA_MOSI,
-        LORA_SS,
-        LORA_RST,
-        LORA_DIO0,
-        LORA_BUSY,
-        LORA_RF_SWITCH));
-#else
-    loraManager = std::unique_ptr<LoRaManager>(new LoRaManager(
-        LORA_SCK,
-        LORA_MISO,
-        LORA_MOSI,
-        LORA_SS,
-        LORA_RST,
-        LORA_DIO0,
-        LORA_BUSY));
-#endif
-
-    loraManager->setReceiveCallback(onLoRaReceived);
-    loraManager->setTransmitCallback(onLoRaTransmitted);
-
-    bool initialized = false;
-
-    if (Platform::isLoraWakeUp())
-    {
-        LOG_I(TAG, "Wakeup from LoRa detected, attempting to resume...");
-        if (loraManager->handleSleepWakeup())
-        {
-            initialized = true;
-            LOG_I(TAG, "LoRa resume successful");
-        }
-        else
-        {
-            LOG_W(TAG, "LoRa resume failed, falling back to full init");
-        }
-    }
-
-    if (!initialized)
-    {
-        if (!loraManager->begin())
-        {
-            LOG_I(TAG, "LoRa initialization failed!");
-            while (1)
-                ;
-        }
-    }
-
-    // Start receive in duty cycle mode (power saving) where supported
-    // Only if not already transmitting (e.g. sending ACK from wakeup callback)
-    if (!loraManager->isTransmitting())
-    {
-        if (!loraManager->startReceive(true))
-        {
-            LOG_I(TAG, "Failed to start LoRa receive mode!");
-        }
-    }
-
-    // Create and start deep sleep inactivity timer (one-shot, resets on activity)
-    deepSleepTimerHandle = xTimerCreate(
-        "DeepSleepTimer",                                     // Timer name (for debugging)
-        pdMS_TO_TICKS(PowerConstants::INACTIVITY_TIMEOUT_MS), // Period in ticks (60 seconds default)
-        pdFALSE,                                              // One-shot timer (not auto-reload)
-        (void *)0,                                            // Timer ID (not used)
-        deepSleepTimerCallback                                // Callback function
-    );
-
-    if (deepSleepTimerHandle != nullptr)
-    {
-        if (xTimerStart(deepSleepTimerHandle, 0) == pdPASS)
-        {
-            LOG_I(TAG, "Deep sleep inactivity timer started (timeout: %lu ms)", PowerConstants::INACTIVITY_TIMEOUT_MS);
-        }
-        else
-        {
-            LOG_E(TAG, "Failed to start deep sleep timer!");
-        }
-    }
-    else
-    {
-        LOG_E(TAG, "Failed to create deep sleep timer!");
-    }
-
-    LOG_I(TAG, "Setup complete!");
+    updateDisplay();
 }
-
-// ============================================================================
-// Main Loop
-// ============================================================================
 
 void loop()
 {
-    // Reset watchdog
-    Platform::resetWatchdog();
+    Watchdog.reset();
 
-    if (sleepRequested)
+    if (Button::wasPressed())
     {
-        enterDeepSleep();
-        sleepRequested = false; // Only reached if sleep failed
+        LOG_I(TAG, "Button pressed");
+        extendAwake();
     }
 
-// Update LED state machine (non-blocking, includes heartbeat)
-#ifdef LED_PIN
-    ledManager->update();
-#endif
-
-#ifdef WAKE_BUTTON
-    if (buttonManager.wasPressed())
+    if (bleManager.isConnected() != bleWasConnected)
     {
-        LOG_I(TAG, "User button pressed");
-        resetInactivityTimer();
-    }
-#endif
-
-    // Process LoRa events
-    loraManager->process();
-
-    // Message variable for queue operations
-    Message msg;
-
-    // Process BLE incoming messages (both platforms use queue-based approach)
-    while (bleToLoraQueue.pop(msg))
-    {
-        handleBleMessage(msg);
-    }
-
-    // Forward LoRa → BLE
-    if (!loraToBleQueue.isEmpty())
-    {
-        if (loraToBleQueue.pop(msg))
+        bleWasConnected = !bleWasConnected;
+        if (bleWasConnected)
         {
-            if (bleManager->isConnected())
-            {
-                if (bleManager->sendMessage(msg))
-                {
-                    resetInactivityTimer();
-                }
-                else
-                {
-                    LOG_I(TAG, "Failed to send message to BLE");
-                }
-            }
-            else
-            {
-                // Only persist text messages for delivery to BLE client later.
-                // ACKs and other protocol messages are not stored to avoid
-                // unnecessary buffering of protocol-level traffic.
-                if (msg.type == MessageType::Text)
-                {
-                    LOG_I(TAG, "BLE not connected, buffering text message");
-                    storageManager->add(msg);
-                }
-                else
-                {
-                    LOG_I(TAG, "BLE not connected, dropping non-text message (type: %d)", (int)msg.type);
-                }
-            }
-        }
-    }
-
-    // Send buffered messages only when client is connected, GATT stack has settled,
-    // and notifications are enabled. The 500ms settle window after connection avoids
-    // sending before Android completes MTU negotiation.
-    if (bleManager->isConnected() && (uint32_t)millis() >= bleGattReadyAt &&
-        bleManager->areNotificationsEnabled() && !storageManager->isEmpty())
-    {
-        Message bufferedMsg;
-        if (storageManager->peek(bufferedMsg))
-        {
-            if (bleManager->sendMessage(bufferedMsg))
-            {
-                storageManager->popFront();
-                LOG_I(TAG, "Sent buffered message, %d remaining", storageManager->getCount());
-                resetInactivityTimer();
-            }
-            else
-            {
-                LOG_I(TAG, "Failed to send buffered message (notify failed), will retry");
-            }
-        }
-    }
-
-    // Block until an event (LoRa IRQ, BLE write, sleep request) or timeout.
-    // Short timeout only while something needs fine-grained timing; otherwise the
-    // MCU idles longer (nRF52 WFE via SoftDevice, ESP32 auto light sleep).
-    bool busy = loraManager->hasPendingWork() || !loraToBleQueue.isEmpty() ||
-                (bleManager->isConnected() && !storageManager->isEmpty());
-#ifdef LED_PIN
-    busy = busy || ledManager->isBlinking();
-#endif
-    LoopWake::wait(busy ? PowerConstants::LOOP_ACTIVE_WAIT_MS : PowerConstants::LOOP_IDLE_WAIT_MS);
-}
-
-// ============================================================================
-// Callbacks
-// ============================================================================
-
-void onBleConnected()
-{
-    LOG_I(TAG, "BLE connected");
-    resetInactivityTimer();
-
-    bleGattReadyAt = millis() + 500;
-
-#ifdef ENABLE_OLED_DISPLAY
-    isBleConnected = true;
-    DisplayManager::update(true, lastRssi, lastSnr, Platform::readBatteryLevel());
-#endif
-}
-
-void onBleDisconnected()
-{
-    LOG_I(TAG, "BLE disconnected");
-
-    // Restart advertising for next connection
-    bleManager->startAdvertising();
-
-#ifdef ENABLE_OLED_DISPLAY
-    isBleConnected = false;
-    DisplayManager::update(false, lastRssi, lastSnr, Platform::readBatteryLevel());
-#endif
-}
-
-void onLoRaReceived(const LoRaPacket &packet)
-{
-    LOG_I(TAG, "LoRa packet received: %d bytes, RSSI: %d dBm, SNR: %.1f dB",
-          packet.len, packet.rssi, packet.snr);
-
-    // Store signal quality for device info characteristic
-    lastRssi = packet.rssi;
-    lastSnr = packet.snr;
-
-    // Update BLE characteristic with fresh RSSI/SNR values
-    bleManager->updateDeviceInfo();
-
-#ifdef ENABLE_OLED_DISPLAY
-    DisplayManager::update(isBleConnected, lastRssi, lastSnr, Platform::readBatteryLevel());
-#endif
-
-#ifdef LED_PIN
-    ledManager->blink(LEDConstants::RX_BLINKS, LEDManager::Color::Blue);
-#endif
-
-    Message msg;
-    if (msg.deserialize(packet.buffer, packet.len))
-    {
-        LOG_D(TAG, "Message type: %d", (int)msg.type);
-
-        // Send ACK for Text messages
-        if (msg.type == MessageType::Text)
-        {
-            LOG_D(TAG, "Sending ACK for seq %d", msg.textData.seq);
-
-            Message ackMsg = Message::createAck(msg.textData.seq);
-            uint8_t ackBuffer[BufferConstants::MAX_PROTOCOL_MESSAGE];
-            int ackLen = ackMsg.serialize(ackBuffer, sizeof(ackBuffer));
-
-            if (ackLen > 0)
-            {
-                // Enqueue ACK — CAD handles collision avoidance (no delay needed)
-                if (loraManager->queueTransmit(ackBuffer, (size_t)ackLen))
-                {
-                    LOG_I(TAG, "ACK queued for seq %d", msg.textData.seq);
-                }
-                else
-                {
-                    LOG_W(TAG, "Failed to queue ACK transmission");
-                }
-            }
-            else
-            {
-                LOG_I(TAG, "Failed to serialize ACK");
-            }
-        }
-
-        if (loraToBleQueue.push(msg))
-        {
-            resetInactivityTimer();
+            bleConnectedAt = millis();
+            bleManager.updateDeviceInfo();
+            extendAwake();
         }
         else
         {
-            LOG_I(TAG, "LoRa->BLE queue full!");
+            bleManager.startAdvertising();
         }
+        updateDisplay();
     }
-    else
+
+    // LoRa -> BLE happens in onLoRaReceived()
+    loraManager.process();
+
+    // BLE -> LoRa
+    Message msg;
+    while (bleToLoraQueue.pop(msg))
     {
-        LOG_I(TAG, "Failed to deserialize LoRa message");
+        if (transmit(msg))
+            extendAwake();
+        else
+            LOG_E(TAG, "Failed to queue message for LoRa");
     }
+
+    // Deliver buffered messages, one per iteration
+    const bool delivering = bleManager.canSend() && !messageBuffer.isEmpty();
+    if (delivering && millis() - bleConnectedAt >= BLEConstants::GATT_SETTLE_MS &&
+        messageBuffer.peek(msg) && bleManager.sendMessage(msg))
+    {
+        messageBuffer.popFront();
+        LOG_I(TAG, "Sent buffered message, %d remaining", messageBuffer.getCount());
+        extendAwake();
+    }
+
+    // Let pending transmissions (usually an ACK) finish before sleeping, but not forever
+    const int32_t overdueMs = (int32_t)(millis() - awakeUntil);
+    if (overdueMs >= 0 && (!loraManager.isBusy() || overdueMs >= (int32_t)PowerConstants::MAX_SLEEP_DEFER_MS))
+        enterDeepSleep();
+
+    // Idle until an event (LoRa IRQ, BLE, button) or the next thing that is due
+    const uint32_t ledMs = ledManager.update();
+    LoopWake::wait(min(ledMs, loraManager.needsPolling() || delivering ? PowerConstants::LOOP_ACTIVE_WAIT_MS
+                                                                       : PowerConstants::LOOP_IDLE_WAIT_MS));
 }
 
-void onLoRaTransmitted(bool success)
+static void onLoRaReceived(const LoRaPacket &packet)
+{
+    LOG_I(TAG, "LoRa packet received: %u bytes, RSSI %d dBm, SNR %.1f dB",
+          (unsigned)packet.len, packet.rssi, packet.snr);
+    lastRssi = packet.rssi;
+    lastSnr = packet.snr;
+    bleManager.updateDeviceInfo();
+    updateDisplay();
+    ledManager.blink(LEDConstants::RX_BLINKS, LEDManager::Blue);
+
+    Message msg;
+    if (!msg.deserialize(packet.buffer, packet.len))
+    {
+        LOG_W(TAG, "Not a valid message");
+        return;
+    }
+
+    // CAD handles collision avoidance, so the ACK needs no delay
+    const bool isText = msg.type == MessageType::Text;
+    if (isText && !transmit(Message::createAck(msg.textData.seq)))
+        LOG_E(TAG, "Failed to queue ACK");
+
+    // Text messages wait for a client that can receive them; ACKs are only useful now
+    const bool sent = bleManager.sendMessage(msg);
+    if (isText && !sent)
+        messageBuffer.add(msg);
+    if (isText || sent)
+        extendAwake();
+}
+
+static void onLoRaTransmitted(bool success)
 {
     if (success)
     {
-        LOG_I(TAG, "LoRa transmission successful");
-#ifdef LED_PIN
-        ledManager->blink(LEDConstants::TX_BLINKS, LEDManager::Color::Red);
-#endif
-    }
-    else
-    {
-        LOG_I(TAG, "LoRa transmission failed");
-    }
-}
-
-void handleBleMessage(const Message &msg)
-{
-    LOG_D(TAG, "BLE message queued for LoRa, type: %d", (int)msg.type);
-
-    uint8_t msgBuffer[BufferConstants::MAX_PROTOCOL_MESSAGE];
-    int msgLen = msg.serialize(msgBuffer, sizeof(msgBuffer));
-
-    if (msgLen > 0)
-    {
-        if (loraManager->queueTransmit(msgBuffer, (size_t)msgLen))
-        {
-            resetInactivityTimer();
-        }
-        else
-        {
-            LOG_I(TAG, "Failed to queue LoRa transmission");
-        }
-    }
-    else
-    {
-        LOG_I(TAG, "Failed to serialize message");
+        LOG_I(TAG, "LoRa transmission complete");
+        ledManager.blink(LEDConstants::TX_BLINKS, LEDManager::Red);
     }
 }

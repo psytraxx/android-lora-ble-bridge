@@ -16,8 +16,8 @@
  * @brief Event-driven main loop wake-up
  *
  * loop() blocks in wait() instead of polling with delay(). While blocked, the
- * FreeRTOS idle task lets the MCU sleep (nRF52: sd_app_evt_wait, ESP32: tickless
- * auto light sleep). Any event that needs main-loop work calls signal() so the
+ * FreeRTOS idle task lets the MCU sleep (nRF52: sd_app_evt_wait, ESP32: 40 MHz
+ * and clock gating). Any event that needs main-loop work calls signal() so the
  * loop runs immediately instead of after the timeout.
  */
 namespace LoopWake

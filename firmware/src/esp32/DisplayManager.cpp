@@ -65,10 +65,11 @@ void DisplayManager::update(bool bleConnected, int rssi, float snr, uint8_t batt
     display.display();
 }
 
-void DisplayManager::clear()
+void DisplayManager::shutdown()
 {
     display.clearDisplay();
     display.display();
+    Wire.end(); // The pull-ups would feed the unpowered display
 }
 
 #endif // ENABLE_OLED_DISPLAY

@@ -20,6 +20,8 @@ object BleConstants {
     const val SCAN_TIMEOUT_MS = 30_000L  // 30 seconds
     const val CONNECTION_TIMEOUT_MS = 30_000L  // 30 seconds - increased from 10s for reliability
     const val AUTO_DISCONNECT_DELAY_MS = 60_000L  // 60 seconds inactivity
-    const val ACK_TIMEOUT_MS = 5_000L  // 5 seconds waiting for ACK
+    // Airtime of text (~3 s) and ACK (~1.5 s) plus CAD backoff; same as the PWA
+    const val ACK_TIMEOUT_MS = 10_000L
+    const val INFO_TIMEOUT_MS = 5_000L  // An idle link answers with up to ~1 s delay
     const val DEVICE_STALE_TIMEOUT_MS = 15_000L  // 15 seconds - remove devices not seen
 }

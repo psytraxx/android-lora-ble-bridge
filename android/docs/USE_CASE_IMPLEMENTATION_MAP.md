@@ -214,7 +214,7 @@ This document maps all use cases to their implementations in the codebase.
 **Function:** `scheduleAckTimeout()` - Lines 269-279
 
 **Implementation Details:**
-- ✅ 5 second timeout (BleConstants.ACK_TIMEOUT_MS)
+- ✅ 10 second timeout (BleConstants.ACK_TIMEOUT_MS)
 - ✅ Re-enable send button on timeout
 - ✅ Message remains in PENDING status
 - ✅ User can send new messages

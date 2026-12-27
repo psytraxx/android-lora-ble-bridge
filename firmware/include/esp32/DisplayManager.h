@@ -14,8 +14,8 @@ public:
     // Refresh all display lines. Call whenever BLE state, RSSI/SNR, or battery changes.
     static void update(bool bleConnected, int rssi, float snr, uint8_t batteryPct);
 
-    // Clear the display before deep sleep.
-    static void clear();
+    // Blank the display and release the I2C pins before deep sleep.
+    static void shutdown();
 };
 
 #endif // ENABLE_OLED_DISPLAY

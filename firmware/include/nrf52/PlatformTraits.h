@@ -2,74 +2,24 @@
 #define NRF52_PLATFORM_TRAITS_H
 
 #include "nrf52/BLEManager.h"
-#include "nrf52/MessageBuffer.h"
-#include "nrf52/PowerManager.h"
-#include "common/FirmwareConfig.h"
-#include "common/Logging.h"
-#include <Adafruit_SleepyDog.h>
-#include <nrf.h>
 
-static const char *PLATFORM_TAG = "nRF52";
-
-/**
- * @brief nRF52 Platform Traits
- *
- * Defines platform-specific types, constants, and behaviors for nRF52.
- */
-struct NRF52PlatformTraits
+/// Compile-time platform interface for unified_main.cpp (no virtual functions)
+struct Platform
 {
-    // ========================================================================
-    // Type Definitions
-    // ========================================================================
-
+    static constexpr const char *NAME = "nRF52";
     using BLEManager = ::BLEManager;
-    using StorageManager = ::MessageBuffer;
-    using PowerManager = ::PowerManager;
 
-    // ========================================================================
-    // Platform-Specific Initialization
-    // ========================================================================
+    /// Log the wake-up reason, enable the DC/DC regulator and battery charging
+    static void initializePower();
 
-    static void initializeWatchdog()
-    {
-        int watchdogMS = Watchdog.enable(WatchdogConstants::TIMEOUT_SECONDS * 1000);
-        LOG_I(PLATFORM_TAG, "Watchdog enabled: %d ms", watchdogMS);
-    }
+    /// True if a LoRa packet (DIO1) woke us from deep sleep, false for button and reset
+    static bool isLoraWakeUp();
 
-    static void resetWatchdog()
-    {
-        Watchdog.reset();
-    }
+    /// Does not return: the device resets on wake-up by LoRa DIO1 or the button
+    static void enterDeepSleep();
 
-    static void initializePower()
-    {
-        PowerManager::printWakeupReason();
-
-        PowerManager::configurePowerManagement();
-    }
-
-    static uint8_t readBatteryLevel()
-    {
-        return PowerManager::readBatteryLevel();
-    }
-
-    static bool isLoraWakeUp()
-    {
-        return PowerManager::isLoraWakeUp();
-    }
-
-    static void enterDeepSleep()
-    {
-        PowerManager::enterDeepSleep();
-    }
-
-    static String getMacSuffix()
-    {
-        uint32_t addr_low = NRF_FICR->DEVICEADDR[0];
-        uint16_t last4 = addr_low & 0xFFFF;
-        char buf[5];
-        sprintf(buf, "%04X", last4);
-        return String(buf);
-    }
+    /// Last two bytes of the MAC address, makes the device name unique
+    static uint16_t getMacSuffix();
 };
+
 #endif // NRF52_PLATFORM_TRAITS_H

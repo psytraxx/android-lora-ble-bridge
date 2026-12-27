@@ -13,10 +13,11 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +59,7 @@ class LocationRepository @Inject constructor(
      * Used when user sends a message
      * @see UC-2.1: Request Single GPS Update
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     @SuppressLint("MissingPermission")
     fun requestSingleUpdate() {
         Log.d(TAG, "Requesting single GPS update")
@@ -68,11 +70,12 @@ class LocationRepository @Inject constructor(
         singleUpdateJob = scope.launch {
             try {
                 // Try Fused Location Provider first (most accurate + efficient)
-                val cancellationToken = CancellationTokenSource()
+                // Cancelling the job also cancels the request, which turns the GPS off
+                val cancellation = CancellationTokenSource()
                 val location = fusedLocationClient.getCurrentLocation(
                     Priority.PRIORITY_HIGH_ACCURACY,
-                    cancellationToken.token
-                ).await()
+                    cancellation.token
+                ).await(cancellation)
 
                 if (location != null) {
                     updateLocation(location, "Fused")
@@ -84,6 +87,8 @@ class LocationRepository @Inject constructor(
                     )
                     requestFromTraditionalProviders()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error getting fused location", e)
                 requestFromTraditionalProviders()
@@ -161,31 +166,22 @@ class LocationRepository @Inject constructor(
         try {
             val fusedLocation = fusedLocationClient.lastLocation.await()
             if (fusedLocation != null) {
-                val locationData = fusedLocation.toLocationData("Fused")
-                _currentLocation.value = locationData
-                Log.d(TAG, "Got last known from Fused provider")
-                return locationData
+                updateLocation(fusedLocation, "Fused")
+                return _currentLocation.value
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error getting fused last location", e)
         }
 
-        // Fallback to GPS
-        val gpsLocation = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-        if (gpsLocation != null) {
-            val locationData = gpsLocation.toLocationData("GPS")
-            _currentLocation.value = locationData
-            Log.d(TAG, "Got last known from GPS provider")
-            return locationData
-        }
-
-        // Final fallback to Network
-        val networkLocation = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-        if (networkLocation != null) {
-            val locationData = networkLocation.toLocationData("Network")
-            _currentLocation.value = locationData
-            Log.d(TAG, "Got last known from Network provider")
-            return locationData
+        // Fallback to GPS, then network
+        for ((provider, label) in listOf(
+            LocationManager.GPS_PROVIDER to "GPS",
+            LocationManager.NETWORK_PROVIDER to "Network"
+        )) {
+            locationManager.getLastKnownLocation(provider)?.let {
+                updateLocation(it, label)
+                return _currentLocation.value
+            }
         }
 
         Log.w(TAG, "No location available")
@@ -204,7 +200,7 @@ class LocationRepository @Inject constructor(
     /**
      * Cancel single update request
      */
-    private fun cancelSingleUpdate() {
+    fun cancelSingleUpdate() {
         singleUpdateJob?.cancel()
         removeListeners()
     }
@@ -230,13 +226,5 @@ class LocationRepository @Inject constructor(
             provider = provider,
             timestamp = time
         )
-    }
-
-    /**
-     * Clean up when repository is destroyed
-     */
-    fun onDestroy() {
-        cancelSingleUpdate()
-        scope.cancel()
     }
 }

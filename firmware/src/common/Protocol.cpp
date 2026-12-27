@@ -139,44 +139,6 @@ bool unpack_text(const uint8_t *packed, size_t packedLen, uint8_t charCount, cha
     return true;
 }
 
-Message Message::createText(uint8_t seq, const char *text)
-{
-    Message msg;
-    msg.type = MessageType::Text;
-    msg.textData.seq = seq;
-    // Copy text to fixed-size buffer, ensure null-termination
-    size_t len = std::strlen(text);
-    if (len > MAX_TEXT_LENGTH)
-    {
-        len = MAX_TEXT_LENGTH; // Truncate if too long
-    }
-    std::memcpy(msg.textData.text, text, len);
-    msg.textData.text[len] = '\0';
-    msg.textData.hasGps = false;
-    msg.textData.lat = 0;
-    msg.textData.lon = 0;
-    return msg;
-}
-
-Message Message::createTextWithGps(uint8_t seq, const char *text, int32_t lat, int32_t lon)
-{
-    Message msg;
-    msg.type = MessageType::Text;
-    msg.textData.seq = seq;
-    // Copy text to fixed-size buffer, ensure null-termination
-    size_t len = std::strlen(text);
-    if (len > MAX_TEXT_LENGTH)
-    {
-        len = MAX_TEXT_LENGTH; // Truncate if too long
-    }
-    std::memcpy(msg.textData.text, text, len);
-    msg.textData.text[len] = '\0';
-    msg.textData.hasGps = true;
-    msg.textData.lat = lat;
-    msg.textData.lon = lon;
-    return msg;
-}
-
 Message Message::createAck(uint8_t seq)
 {
     Message msg;
