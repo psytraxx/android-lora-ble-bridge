@@ -83,12 +83,12 @@ void BLEManager::updateDeviceInfo()
     infoCharacteristic.write(buf, sizeof(buf));
 }
 
-void BLEManager::onConnect(uint16_t connection)
+void BLEManager::onConnect(uint16_t)
 {
     // No getPeerName() here: it is a blocking GATT read that competes with the client's
-    // own service discovery
+    // own service discovery. No requestMtuExchange() either: it leaves the client's own
+    // MTU request unanswered, which stalls the connection for 30 s. Bluefruit answers it.
     LOG_I(TAG, "Connected");
-    Bluefruit.Connection(connection)->requestMtuExchange(BufferConstants::MAX_PROTOCOL_MESSAGE + 3);
     instance->notificationsEnabled = false;
     instance->connected = true;
     LoopWake::signal();
