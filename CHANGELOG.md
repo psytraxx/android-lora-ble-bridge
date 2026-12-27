@@ -1,5 +1,10 @@
 ## Changelog
 
+### 2026-12-27
+
+**Fixed**
+- Connecting to the nRF52 board could hang for 30 seconds and then drop, even though the app briefly showed it as connected. It now connects within a few seconds.
+
 ### 2026-09-12
 
 **Changed**

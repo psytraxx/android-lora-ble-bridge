@@ -164,8 +164,6 @@ void BLEManager::connectCallback(uint16_t conn_handle)
 {
     if (instance)
     {
-        BLEConnection *connection = Bluefruit.Connection(conn_handle);
-
         // No getPeerName() here: it is a blocking GATT read against the
         // central that competes with the central's own service discovery.
         LOG_I(TAG, "Connected (conn=%d)", conn_handle);
@@ -179,13 +177,9 @@ void BLEManager::connectCallback(uint16_t conn_handle)
         // client enables notifications (see handleCccdWrite). Requesting a
         // 200ms interval here slows the central's GATT discovery to a crawl -
         // Chrome on Android needs dozens of round trips and times out.
-        if (connection)
-        {
-            // Request MTU exchange for larger packets
-            connection->requestMtuExchange(BufferConstants::MAX_PROTOCOL_MESSAGE + 3);
-            LOG_I(TAG, "Requested MTU exchange to %d", BufferConstants::MAX_PROTOCOL_MESSAGE + 3);
-        }
-
+        //
+        // No requestMtuExchange() either: centrals start the MTU exchange themselves
+        // and Bluefruit answers it.
         if (instance->connectCallback_user)
         {
             instance->connectCallback_user();
