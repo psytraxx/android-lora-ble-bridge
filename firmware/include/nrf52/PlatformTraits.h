@@ -18,6 +18,9 @@ struct Platform
     /// Does not return: the device resets on wake-up by LoRa DIO1 or the button
     static void enterDeepSleep();
 
+    /// Does not return: restarts into the bootloader's BLE update (DFU) mode
+    static void enterBleUpdate();
+
     /// Last two bytes of the MAC address, makes the device name unique
     static uint16_t getMacSuffix();
 };

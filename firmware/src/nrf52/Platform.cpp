@@ -80,6 +80,20 @@ void Platform::enterDeepSleep()
     sd_power_system_off();
 }
 
+void Platform::enterBleUpdate()
+{
+    static constexpr uint32_t DFU_MAGIC_OTA_RESET = 0xA8; // Defined by the Adafruit bootloader
+
+    Serial.flush();
+    delay(100); // USB CDC needs time to drain
+
+    // Not the core's enterOTADfu(): it writes GPREGRET directly, which is not allowed
+    // while the SoftDevice is enabled. The bootloader keeps feeding the watchdog.
+    sd_power_gpregret_clr(0, 0xFF);
+    sd_power_gpregret_set(0, DFU_MAGIC_OTA_RESET);
+    NVIC_SystemReset();
+}
+
 uint16_t Platform::getMacSuffix()
 {
     return NRF_FICR->DEVICEADDR[0] & 0xFFFF;
