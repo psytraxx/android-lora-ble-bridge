@@ -149,6 +149,14 @@ void loop()
         extendAwake();
     }
 
+#if defined(ARDUINO_ARCH_NRF52)
+    if (Button::isHeld(ButtonConstants::UPDATE_HOLD_MS))
+    {
+        LOG_I(TAG, "Button held, restarting into BLE update mode");
+        Platform::enterBleUpdate();
+    }
+#endif
+
     if (bleManager.isConnected() != bleWasConnected)
     {
         bleWasConnected = !bleWasConnected;

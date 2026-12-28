@@ -2,6 +2,9 @@
 
 ### 2026-12-28
 
+**Added**
+- The nRF52 board can be updated over Bluetooth, without a USB cable: hold its button for 5 seconds and send the new firmware from your computer with the included script, or with Nordic's phone app. Update mode is off until you hold the button, so it doesn't cost any battery life.
+
 **Changed**
 - The nRF52 board announces itself about seven times a second for the first 30 seconds after waking up or losing its connection, so phones should find it faster. This uses slightly more power while it waits for a phone.
 

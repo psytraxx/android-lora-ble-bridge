@@ -186,6 +186,18 @@ cd firmware
 ~/.platformio/penv/bin/pio run -e xiao_nrf52840 --target upload --target monitor
 ```
 
+#### Updating the nRF52 over Bluetooth
+
+No USB cable needed, but you have to be at the board:
+
+1. Build the firmware. The update package is `firmware/.pio/build/xiao_nrf52840/firmware.zip`.
+2. Hold the user button for 5 seconds, also if the board is asleep. It restarts into the bootloader's update mode and advertises under a different name (usually `AdaDFU`).
+3. Send the package, after which the board starts the new firmware:
+   - **From a computer** with Bluetooth and [uv](https://docs.astral.sh/uv/): `cd firmware && scripts/ble_update.py`. This takes about 1.5 minutes. It sends the last build; pass a path to send another package, or `--address` if several boards are in update mode.
+   - **From a phone:** copy the zip over and send it with Nordic's nRF Connect or nRF Device Firmware Update app.
+
+To leave update mode without updating, press the reset button. Update mode has no timeout and accepts unsigned firmware from anyone in Bluetooth range, so don't leave a board in it. The Heltec boards are updated over USB only. The script is confirmed on hardware from Linux; the phone apps are untested.
+
 To follow the serial log of the nRF52 across deep sleep and resets (waits for the board and reconnects):
 ```bash
 cd firmware && scripts/monitor.sh [logfile]
@@ -380,7 +392,7 @@ See **[protocol.md](protocol.md)** for detailed protocol specifications.
 The board sleeps after 60 s without BLE or LoRa activity while the SX1262 keeps listening on its own (duty-cycle RX). Two things wake it:
 
 - **LoRa packet (DIO1 HIGH):** the firmware reads the waiting packet from the radio. A text message is acknowledged, stored, and advertised to the phone for another 60 s. Anything else (noise, CRC error, another node's ACK) puts the board back to sleep after 3 s.
-- **Button (LOW):** starts normally and advertises for 60 s.
+- **Button (LOW):** starts normally and advertises for 60 s. On the nRF52, holding it for 5 s starts the Bluetooth update mode.
 
 `Platform::isLoraWakeUp()` tells the two apart: the ESP32 has separate wake sources (EXT0/EXT1), and the nRF52 checks whether the radio still holds DIO1 HIGH.
 
