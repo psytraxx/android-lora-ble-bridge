@@ -14,8 +14,22 @@ on:
 
 jobs:
   test:
-    name: Build
+    name: Build ${{ matrix.board }}
     runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        board:
+          - heltec-wireless-stick-lite-v3
+          - heltec-wireless-stick-v3
+          - xiao_nrf52840
+
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 400M
+      # The toolchain is reinstalled on every run, so don't compare its timestamps
+      CCACHE_COMPILERCHECK: content
 
     defaults:
       run:
@@ -25,19 +39,34 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - uses: actions/cache@v6
+      - name: Cache downloads
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/pip
             ~/.platformio/.cache
-          key: ${{ runner.os }}-pio-${{ hashFiles('firmware/platformio.ini') }}
+          key: ${{ runner.os }}-pio-${{ matrix.board }}-${{ hashFiles('firmware/platformio.ini') }}
+
+      # Changed sources save a new cache, starting from the latest older one
+      - name: Cache compiled objects
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-ccache-${{ matrix.board }}-${{ hashFiles('firmware/platformio.ini', 'firmware/sdkconfig*', 'firmware/src/**', 'firmware/include/**') }}
+          restore-keys: ${{ runner.os }}-ccache-${{ matrix.board }}-
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14.10"
 
+      - name: Install ccache
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ccache
+
       - name: Install PlatformIO Core
         run: pip install platformio==6.2.0
 
       - name: Build PlatformIO Project
-        run: pio run
+        run: pio run -e ${{ matrix.board }}
+
+      - name: Show ccache statistics
+        run: ccache --show-stats
