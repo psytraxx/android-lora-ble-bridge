@@ -106,6 +106,13 @@ namespace BLEConstants
     /// Returns: [Battery:1][RSSI:2 LE][SNR:2 LE][TxPower:1][Freq:4 LE][BW:4 LE][SF:1][CR:1]
     constexpr const char *INFO_CHARACTERISTIC_UUID = "0000567a-0000-1000-8000-00805f9b34fb";
 
+#if defined(ARDUINO_ARCH_NRF52)
+    /// Advertising intervals (0.625 ms units): fast right after waking up or losing the
+    /// connection, when a phone is most likely to connect, then slow until deep sleep
+    constexpr uint16_t ADV_FAST_INTERVAL = 244;  ///< 152.5 ms
+    constexpr uint16_t ADV_SLOW_INTERVAL = 1636; ///< 1022.5 ms
+    constexpr uint16_t ADV_FAST_SECONDS = 30;
+#else
     /// Minimum BLE advertising interval (in 0.625ms units)
     /// 1600 * 0.625ms = 1000ms (1 second)
     constexpr int ADV_MIN_INTERVAL = 1600;
@@ -113,6 +120,7 @@ namespace BLEConstants
     /// Maximum BLE advertising interval (in 0.625ms units)
     /// 3200 * 0.625ms = 2000ms (2 seconds)
     constexpr int ADV_MAX_INTERVAL = 3200;
+#endif
 
     /// Connection parameters requested once the client has enabled notifications, i.e.
     /// after GATT discovery (slower intervals make discovery on Android time out).

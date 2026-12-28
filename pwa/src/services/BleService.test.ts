@@ -478,6 +478,36 @@ describe('BleService auto-reconnect', () => {
     }
   });
 
+  it('lets a slow automatic reconnect finish, without starting a second one', async () => {
+    vi.useFakeTimers();
+    try {
+      const device = new FakeDevice('device-abc');
+      stubBluetooth({ requestDevice: device });
+
+      const service = new BleService();
+      await service.connect();
+
+      const slowConnect = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve(makeServer()), 14_000);
+          })
+      );
+      device.gatt.connect = slowConnect as unknown as typeof device.gatt.connect;
+      device.dispatchEvent(new Event('gattserverdisconnected'));
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(service.getState()).toBe(ConnectionState.CONNECTING);
+      device.dispatchEvent(new Event('advertisementreceived'));
+
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(service.getState()).toBe(ConnectionState.CONNECTED);
+      expect(slowConnect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('times out a hung gatt.connect() instead of hanging forever', async () => {
     vi.useFakeTimers();
     try {

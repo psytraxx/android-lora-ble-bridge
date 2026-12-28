@@ -48,8 +48,8 @@ bool BLEManager::setup(const char *deviceName)
     Bluefruit.Advertising.addName();
     Bluefruit.ScanResponse.addName();
     Bluefruit.Advertising.restartOnDisconnect(false); // Restarted by the main loop
-    Bluefruit.Advertising.setInterval(BLEConstants::ADV_MIN_INTERVAL, BLEConstants::ADV_MAX_INTERVAL);
-    Bluefruit.Advertising.setFastTimeout(30); // Seconds at the minimum interval
+    Bluefruit.Advertising.setInterval(BLEConstants::ADV_FAST_INTERVAL, BLEConstants::ADV_SLOW_INTERVAL);
+    Bluefruit.Advertising.setFastTimeout(BLEConstants::ADV_FAST_SECONDS);
     return true;
 }
 

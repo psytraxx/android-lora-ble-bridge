@@ -76,12 +76,11 @@ const LEGACY_OPTED_OUT = 'none';
 const CONNECT_TIMEOUT_MS = 45_000;
 
 /**
- * Shorter budget for the speculative connect that opens the auto-reconnect
- * path. That attempt only pays off when the device happens to be awake
- * already; when it is asleep, every second spent waiting here is a second the
- * advertisement watch is not armed, so a wake during the window is missed.
+ * Shorter budget for automatic attempts, which are guesses that the device is
+ * awake. It still has to cover a slow but healthy connect plus discovery (14s
+ * has been seen): a lower limit aborts those and starts over, forever.
  */
-const AUTO_CONNECT_TIMEOUT_MS = 5_000;
+const AUTO_CONNECT_TIMEOUT_MS = 20_000;
 
 /**
  * Backoff for the reconnect poll: starts responsive, then settles at
@@ -788,6 +787,15 @@ export class BleService {
     this.advertisementWatch = controller;
 
     const onAdvertisement = () => {
+      // A poll attempt may already be connecting. A second one would subscribe
+      // twice, or tear down the first when it fails. Keep watching instead.
+      if (
+        this.state !== ConnectionState.WAITING_FOR_DEVICE &&
+        this.state !== ConnectionState.DISCONNECTED
+      ) {
+        return;
+      }
+
       console.log('Device is advertising again, reconnecting');
       this.stopAdvertisementWatch();
       this.stopReconnectPolling(); // the poll would only duplicate this attempt
@@ -798,7 +806,7 @@ export class BleService {
       });
     };
 
-    device.addEventListener('advertisementreceived', onAdvertisement, { once: true });
+    device.addEventListener('advertisementreceived', onAdvertisement);
     controller.signal.addEventListener('abort', () => {
       device.removeEventListener('advertisementreceived', onAdvertisement);
     });
