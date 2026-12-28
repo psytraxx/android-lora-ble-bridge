@@ -177,6 +177,16 @@ namespace PowerConstants
 }
 
 //==============================================================================
+// Button Configuration
+//==============================================================================
+
+namespace ButtonConstants
+{
+    /// Hold time that starts the BLE firmware update mode (nRF52 only)
+    constexpr uint32_t UPDATE_HOLD_MS = 5000;
+}
+
+//==============================================================================
 // Watchdog Timer Configuration
 //==============================================================================
 
