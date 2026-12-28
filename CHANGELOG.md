@@ -1,5 +1,13 @@
 ## Changelog
 
+### 2026-12-28
+
+**Changed**
+- The nRF52 board announces itself about seven times a second for the first 30 seconds after waking up or losing its connection, so phones should find it faster. This uses slightly more power while it waits for a phone.
+
+**Fixed**
+- PWA: auto-reconnect gave up after 5 seconds, which was too short for a slow connection, so it could keep starting over without ever connecting. It now waits 20 seconds.
+
 ### 2026-12-27
 
 **Added**
